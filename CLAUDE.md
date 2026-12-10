@@ -1,14 +1,11 @@
 # CLAUDE.md — ioBroker.dl-manager
 
-> Gemeinsame ioBroker-Wissensbasis: `../CLAUDE.md` (lokal, nicht im Git). Standards dort, Projekt-Spezifisches hier.
-
 ## Projekt
 
 **ioBroker Download Manager** — ein Adapter, eine Instanz, jedes Download-Programm, das der Katalog kennt
 (`src/lib/programs/catalog.ts` ist die Liste; Gate A15 hält sie gegen die Download-Clients von Sonarr und Radarr).
 Je Programm ein Gerät, je Download ein Kanal mit Einzel-Datenpunkten, Summen für Blockly.
 
-- **Version:** `io-package.json` ist die Wahrheit; interne Geschichte samt Belegen in `.claude/dev-history.md` (lokal).
 - **GitHub:** https://github.com/krobipd/ioBroker.dl-manager
 - **npm:** https://www.npmjs.com/package/iobroker.dl-manager
 - **Runtime-Deps:** `@iobroker/adapter-core` und `@iobroker/dm-utils` (Gerätemanager-Karten); fetch, WebSocket, node:crypto aus Node ≥ 22
@@ -63,11 +60,8 @@ src/lib/core/login-hint.ts       → rein: was die Anmelde-Warnung je Anmeldeart
 src/lib/core/log-lines.ts        → rein: Sammelzeile des Starts (startLine), info-Zeile nach einem Nutzerbefehl (commandLine)
 src/lib/core/tree.ts             → ProgramTree: Gerät/Kanäle/Datenpunkte gegen den Schnappschuss abgleichen, itemKey
 src/lib/core/transitions.ts      → rein: welche Downloads seit der letzten Abfrage fertig/fehlgeschlagen sind (erste Abfrage: last.finishedTime)
-src/lib/known-objects.ts         → Flotten-Master (byte-gleich): KnownObjects, eigener Baum einmal gelesen, Objekte nur bei
-                                   Unterschied schreiben (coveredBy, mergedWith wie js-controller); `remove` löscht über
-                                   `object-removal.ts` (die zwei Löschoptionen der Einstellungen, Runde 185) — jede Löschung
-                                   eines eigenen Objekts läuft über `forgetObject` in main.ts; ein Umzug löscht in `move.ts` über
-                                   `deleteMoved` (an den Löschoptionen vorbei, Runde 186), der Baum wird nur beim Start gelesen
+src/lib/known-objects.ts         → jede Löschung eines eigenen Objekts läuft über `forgetObject` in main.ts; ein Umzug löscht in
+                                   `move.ts` über `deleteMoved` (an den Löschoptionen vorbei), der Baum wird nur beim Start gelesen
 src/lib/core/states.ts           → KnownStates: EIN Wertespeicher, jeder Zustand im Speicher verglichen; get (Karte, Baum),
                                    forget (fremder Schreibvorgang), remove (gelöschtes Objekt)
 src/lib/core/summary.ts          → info.* und summary.* aus allen Programmen
@@ -90,7 +84,7 @@ src/lib/programs/catalog.ts      → die EINZIGE Programmliste: Typ, Name, Famil
 src/lib/programs/registry.ts     → Katalog + Treiber (DRIVERS) → PROGRAMS, findProgram
 src/lib/programs/<typ>/          → client.ts (Transport + Anmeldung), map.ts (Rohantwort → Modell, Status-Tabelle),
                                    driver.ts (Fähigkeiten, Extras, Befehle)
-src/lib/{enum-carry,known-objects,object-removal,adapter-fake,err-text,native-key-migration,data-file,dm-log}.ts → Kopien aus .consistency-master (byte-gleich);
+src/lib/{enum-carry,known-objects,object-removal,adapter-fake,err-text,native-key-migration,data-file,dm-log,start-failure}.ts → Kopien aus .consistency-master (byte-gleich);
                                    jeder Zugriff auf den Datenordner (`programs.json`, `call-budget.json`) über data-file.ts
 src/lib/{actionable-problems,device-icons,i18n}.ts → Flotten-Muster
 src/lib/api-limits.{json,ts}     → Limits jeder Gegenstelle (lokale Programme `network: "private"`: pyLoads 100/min je Host;
@@ -101,15 +95,13 @@ admin/jsonConfig.json, admin/icons/*.svg → Einstellungsseite (Gerätemanager +
 
 ## Design-Entscheidungen
 
-_Jede Entscheidung steht hier als Regel-Satz; Beleg, Messung und Verlauf stehen in `.claude/dev-history.md`._
-
 1. **Ein Adapter, eine Instanz, alle Programme** — mehrere Gegenstellen sind Geräte in derselben Instanz.
 2. **Jeder Download ist ein eigener Kanal** — keine JSON-Liste, Nutzer bauen mit Blockly.
 3. **Ein Download ist die Einheit, die der Nutzer hinzugefügt hat** — JD-/pyLoad-Paket, Torrent, NZB-Auftrag, oberste aria2-GID.
 4. **Eine Statusliste für alle Programme** — queued, downloading, waiting, paused, checking, postprocessing, seeding, completed, failed.
 5. **Ein unbekannter Rohstatus wird `queued`** — mit Debug-Zeile samt Rohwert; der Vertragstest verlangt beides.
 6. **Datenpunkte nur, wo das Programm sie liefert** — Fähigkeiten je Treiber entscheiden, keine Platzhalter.
-7. **Welche Downloads einen Kanal bekommen, entscheiden zwei Einstellungen je Instanz** — `treeScope` (`all` / `withoutCompleted` / `unfinished`, `failed` bleibt immer) und `maxDownloads` je Programm (0–1000, 0 = alle, Vorgabe 100; Rang laufend → fehlgeschlagen → pausiert/wartend → Warteschlange → seedend → fertig, je Rang die neuesten zuerst); Summen zählen immer alles, über 200 warnen Einstellungsseite und Log.
+7. **Welche Downloads einen Kanal bekommen, entscheiden zwei Einstellungen je Instanz** — `treeScope` (`all` / `withoutCompleted` / `unfinished`, `failed` bleibt immer) und `maxDownloads` je Programm (0–1000, 0 = alle, Vorgabe 100; Rang laufend → fehlgeschlagen → pausiert/wartend → Warteschlange → seedend → fertig, je Rang die neuesten zuerst); Summen zählen immer alles; bei 0 oder über 200 warnt die Einstellungsseite, und zeigt ein Programm zur Laufzeit über 200 Downloads im Baum, warnt das Log einmal je Programm und Start (D-06).
 8. **Nach einem Anmeldefehler wird das Programm nicht mehr gefragt** — bis zur nächsten Konfigurationsänderung (IP-Sperren).
 9. **Passwort und API-Schlüssel liegen mit `encrypt()` verschlüsselt im Programm-Speicher (`store.ts`), versiegelt vom Flotten-Master `data-file.ts` (`secrets`, Werkzeug-Runde 174)** — eine Zeile von 0.3.0–0.4.x (`encrypted`) wird einmal mit `decrypt()` geöffnet und dem Master im Klartext gegeben, eine Zeile ohne `encrypted` (bis 0.2.0) hält sie wie eingetippt; ein versiegeltes Geheimnis, das sich nicht entschlüsseln lässt, beendet den Start (Code 6); nie `encryptedNative`-Punkt-Schlüssel (Prüfbot W1093/W1103).
 10. **Ob `remove` auch die Dateien löscht, entscheidet der Schalter `deleteFiles` — allgemein in den Einstellungen, sonst je Karte eines Programms mit `deletesFiles` im Katalog, Vorgabe aus (D-04)** — ein Download hat den Datenpunkt `remove` nur, solange sein Treiber das Entfernen bei seinem Zustand und dieser Schalterstellung so ausführt (`removable`, D-13); sonst fehlt er und kommt wieder, sobald es geht (fertig geworden, umgeschaltet).
@@ -171,7 +163,7 @@ krobi's decisions for this adapter. The register with his verbatim words lives i
 ## Ein Programm hinzufügen
 
 1. `src/lib/programs/<typ>/` mit `client.ts` (Adresse über `baseUrl`), `map.ts` (Status-Tabelle), `driver.ts`; Zeile in `catalog.ts` (Typ, Name, Familie, Port, Pfad, Anmeldeart, `deletesFiles`), Treiber in `DRIVERS` (`registry.ts`); `remove` mit und ohne `deleteFiles`; was das Programm so nicht kann, verneint `removable` (der Datenpunkt fehlt dann) und lehnt `remove` ab.
-2. `driver.test.ts` über `runDriverContract` (`test/helpers/contract.ts`, je Fall `remove` und `removeWithFiles` oder `"refused"`) plus die programmeigenen Fälle. Die versiegelten Wächter K2 und D-04 tragen je Programm eine Zeile (`Record<ProgramType, …>`, tsc nennt die fehlende), K4 eine Nachbildung des Clients bei nachgebildeter Pause — diese Zeilen gehen als Antrag an `werkbank-adapter` (D-04: was Entfernen je Zustand mit und ohne Dateien sendet oder warum der Treiber ablehnt), nie von Hand in `src/decisions/`.
+2. `driver.test.ts` über `runDriverContract` (`test/helpers/contract.ts`, je Fall `remove` und `removeWithFiles` oder `"refused"`) plus die programmeigenen Fälle. Die versiegelten Wächter K2 und D-04 tragen je Programm eine Zeile (`Record<ProgramType, …>`, tsc nennt die fehlende), K4 eine Nachbildung des Clients bei nachgebildeter Pause — diese Zeilen gehen als Antrag an die Werkbank (D-04: was Entfernen je Zustand mit und ohne Dateien sendet oder warum der Treiber ablehnt), nie von Hand in `src/decisions/`.
 3. Container-Modul `test/live/programs/<typ>.mjs` + Matrix-Zeile in `.github/workflows/live-programs.yml`; Lauf, dann `test/live/import.mjs` → `test/fixtures/<typ>/<version>/`. Läuft das Programm in keinem Container (Download Station, NZBVortex, Freebox), stammen die Fixtures aus fremden Mitschnitten und der Doku, je Datei `_source.origin`, und `test/fixtures/<typ>/SOURCES.md` nennt Quelle, Commit, Zeile und Lizenz; ersetzt werden nur Kennungen und Geheimnisse. Ein Programm mit Tempo zeichnet den Zustand `transfer` auf (siehe Tests, Fixtures). Mehrere Programme starten als Komma-Liste (`program=a,b`) in EINEM Lauf — die Concurrency-Gruppe je Zweig bricht getrennte Starts ab.
 4. Route in `test/fixture-hook.js` + Zeile in `PROGRAM_ROWS` (`test/inventory.js`), Inventar neu erzeugen; `test/unit-values.json` neu erzeugen (lokaler Generator `unit-values-table.py`, Modi `check`/`write`; ein neues Programm bekommt dort seinen Leser und in `cx_items` die Rechnungen seines `map.ts`).
 5. Dialog-Hinweis: Schlüssel `hint_<typ>` in `HINT` (`dm-forms.ts`) und Text in allen elf `admin/i18n/*.json` (erzeugt vom lokalen i18n-Quellskript, nie von Hand einzeln); Piktogramm und Dialogfelder folgen dem Katalog. Lässt sich das
@@ -217,5 +209,4 @@ krobi's decisions for this adapter. The register with his verbatim words lives i
   gespielten Fixture samt Einheit, im Datenpunkt umgerechnet angekommen; eine berechnete Art — Anteil, Restzeit, Summe,
   Größe × Anteil — nennt statt der Zahl die Rechnung über die aufgezeichneten Zahlen (`computed`, wie ihr `map.ts`
   rechnet) — weicht sie ab, rechnet der Code falsch um, der Fix gehört in den Code); jeder Datenpunkt trägt eine Beschreibung (D08), eine
-  `test/self-explaining.json` gibt es seit Runde 177 nicht mehr.
-- Zahlen nie pinnen — `npx vitest run` ist die Wahrheit.
+  `test/self-explaining.json` führt der Adapter nicht (Runde 177).
