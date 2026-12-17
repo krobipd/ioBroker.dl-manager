@@ -164,7 +164,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: the log line of pause all names a program that refused apart from one that was not reachable
 - Fixed: a script testing a connection gets the error as its answer when the test itself fails
 
-### 0.5.0 (2026-11-19)
+### 0.5.0 (2026-11-19) — stable
 
 - New: rqbit can be added as a program
 - New: rTorrent can be added as a program, through the web server in front of it
