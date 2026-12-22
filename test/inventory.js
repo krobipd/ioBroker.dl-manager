@@ -52,10 +52,9 @@ const FIRST_LANGUAGE = "en";
 const SECOND_LANGUAGE = "de";
 const VOLATILE = ["ts", "from", "user", "acl"];
 // Ciphertext from the installation secret differs per controller (CLAUDE_TEMPLATES.md, Objekt-Inventar) — the dump
-// keeps the field and replaces its value with a marker. Here the secrets sat in the rows of the program store object of
-// 0.3.0/0.3.1 — gone since 0.3.2 (the programs live in the data folder), but a previous release's dump still carries it.
-const STORE = `${NS}programs`;
-const ENCRYPTED_ROW_FIELDS = ["password", "apiKey"];
+// keeps the field and replaces its value with a marker. Here no object holds a secret: they lie in `programs.json` of the
+// data folder, in these fields of every row (`SECRET_FIELDS` of src/lib/core/store.ts).
+const SECRET_ROW_FIELDS = ["password", "apiKey"];
 // Key order carries no meaning in an ioBroker object: extendObject keeps the key order an existing
 // object already has, while adapter-core's I18n.getTranslatedObject builds its own — the same eleven
 // texts in another order are the same name. Arrays keep their order.
@@ -476,41 +475,29 @@ const PACING_HOOKS = [];
 async function fixtureNative(extra = {}) {
   return { ...FIXTURE_NATIVE, ...extra };
 }
+
+/**
+ * Round 189 (R189-33): adapter-specific like fixtureNative — the native the PREVIOUS release stored for the fixture
+ * setup, in the form that release wrote it (its keys and value types: a key this release renames under its old name,
+ * a key this release adds left out), so the upgrade suite starts on the settings of an existing installation and this
+ * release's settings move (`migrateNativeKeys`, master native-key-migration.ts) runs on them. resetInstanceNative nulls
+ * every key it does not name. Where the release moves no setting it is the fixture native; where it moves one, B02
+ * (`audit_inventory_plays_the_host`) refuses that default.
+ * dl-manager: 0.5.0 — the programs live in `programs.json` (seedInstanceData), `deleteFiles` is new in this release.
+ *
+ * @returns {Promise<Record<string, unknown>>} the native for the upgrade suite's resetInstanceNative
+ */
+async function previousNative() {
+  const { programs: _programs, ...settings } = FIXTURE_NATIVE;
+  return { ...settings, addResumes: false, deleteRecordedStates: true, deleteRecordedHistory: false };
+}
 /**
  * Round 66 (reported by dl-manager): every datapoint of the previous release this release moves under a new id —
  * previous full id → current full id (adapter-specific like FIXTURE_NATIVE, may be computed). The recording is the
  * user's and goes on with the moved datapoint (krobi 2026-09-02); the upgrade suite checks that it arrived there.
- * 0.3.0: a device from before (`<type>-fixture`) moves to the program and the machine it runs on, and the four last
- * values into the `last` channel.
+ * dl-manager: 0.5.0 has every device and value under its id of today — nothing moves.
  */
-const MOVES = (() => {
-  const file = process.env.INVENTORY_PREVIOUS;
-  const previous = file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
-  const last = {
-    lastFinished: "last.finished",
-    lastFinishedTime: "last.finishedTime",
-    lastFailed: "last.failed",
-    lastFailedTime: "last.failedTime",
-  };
-  const devices = new Map(PROGRAM_ROWS.map(([type], i) => [`${NS}${type}-fixture`, `${NS}${DEVICES[i]}`]));
-  const out = {};
-  for (const id of Object.keys(previous)) {
-    let to = id;
-    for (const [from, next] of devices) {
-      if (to === from || to.startsWith(`${from}.`)) {
-        to = next + to.slice(from.length);
-      }
-    }
-    const leaf = to.slice(to.lastIndexOf(".") + 1);
-    if (last[leaf]) {
-      to = `${to.slice(0, to.lastIndexOf("."))}.${last[leaf]}`;
-    }
-    if (to !== id) {
-      out[id] = to;
-    }
-  }
-  return out;
-})();
+const MOVES = {};
 
 /**
  * Round 87: adapter-specific like FIXTURE_NATIVE — the states that show an outage of EVERY counterpart, each with the
@@ -900,28 +887,10 @@ const ENCRYPTED_NATIVE = [];
  * can read that cipher. Put a working secret back into every such seeded object, the fixture's value in the form the
  * adapter stores it (encrypted like the adapter does, e.g. with encryptPassword), so the upgrade starts on objects the
  * adapter can use. Empty where the dump masks nothing.
- * dl-manager: the program store object of 0.3.0/0.3.1 (`<ns>.programs`) — its rows get the fixture's secrets back as
- * typed (a row without `encrypted`, the form the adapter reads before it encrypts). The start moves the seeded object
- * into `programs.json` of the instance's data folder.
  *
  * @param {import("@iobroker/testing").IntegrationTestHarness} harness
  */
-async function restoreMaskedSecrets(harness) {
-  const store = await harness.objects.getObjectAsync(STORE);
-  if (!Array.isArray(store?.native?.rows)) {
-    return;
-  }
-  store.native.rows = store.native.rows.map(row => {
-    const fixture = PROGRAM_ROWS.find(([type]) => type === row.type)?.[2] ?? {};
-    const out = { ...row };
-    delete out.encrypted;
-    for (const field of ENCRYPTED_ROW_FIELDS) {
-      out[field] = row[field] === ENCRYPTED_MARKER ? (fixture[field] ?? "") : row[field];
-    }
-    return out;
-  });
-  await harness.objects.setObjectAsync(STORE, store);
-}
+async function restoreMaskedSecrets(harness) {}
 
 /**
  * Round 75 (reported by dl-manager): adapter-specific like feedFixtures. The previous release's dump carries objects
@@ -931,42 +900,35 @@ async function restoreMaskedSecrets(harness) {
  * directory (the same folder clearInstanceData empties), so the upgrade starts where a real installation stands.
  * Empty only where the adapter declares no common.dataFolder (it writes nothing there); with the declaration B02
  * requires a body.
- * dl-manager: from a previous release of 0.3.2 on, the programs live in `programs.json` and no dump carries them — the
- * file is written as 0.4.0 leaves it (its only file in the data folder): ids given, the My.JDownloader instance id
- * learned, every row `encrypted: true` with password and API key sealed by the installation secret the way
- * js-controller's encrypt does (aes-192-cbc, `$/aes-192-cbc:<iv>:<cipher>`), an empty one stays "". Without the file
- * the start would set the programs up anew on top of the seeded devices, which no real installation does. A previous
- * release that still had the store object (0.3.0/0.3.1) or no ids yet left no file.
+ * dl-manager: the two files 0.5.0 leaves there (`src/lib/core/store.ts` and `core/call-budget.ts` at that tag, both
+ * written by data-file.ts). `programs.json`: ids given, the My.JDownloader instance id learned, password and API key of
+ * every row sealed — `{ "$encrypted": <cipher of the text as JSON> }`, an empty one too, the cipher the installation
+ * secret makes the way js-controller's encrypt does (aes-192-cbc, `$/aes-192-cbc:<iv>:<cipher>`). `call-budget.json`:
+ * the places of the calls that still count, none for an installation that stood still for a minute. Without the
+ * programs the start would remove every seeded device, which no real installation does.
  *
  * @param {import("@iobroker/testing").IntegrationTestHarness} harness
  * @param {object} previous the previous release's dump
  */
 async function seedInstanceData(harness, previous) {
-  const store = previous[STORE];
-  const seeded = previous[`${NS}${DEVICES[0]}`];
-  if (Array.isArray(store?.native?.rows) || seeded?.native?.idScheme !== 3) {
-    return;
-  }
   const secret = (await harness.objects.getObjectAsync("system.config"))?.native?.secret;
   assert.match(String(secret), /^[0-9a-f]{48}$/, "the installation secret is no aes-192 key");
   const seal = plain => {
-    if (!plain) {
-      return "";
-    }
     const iv = crypto.randomBytes(16);
     const cipher = crypto.createCipheriv("aes-192-cbc", Buffer.from(secret, "hex"), iv);
-    return `$/aes-192-cbc:${iv.toString("hex")}:${Buffer.concat([cipher.update(plain), cipher.final()]).toString("hex")}`;
+    const sealed = Buffer.concat([cipher.update(JSON.stringify(plain)), cipher.final()]).toString("hex");
+    return { $encrypted: `$/aes-192-cbc:${iv.toString("hex")}:${sealed}` };
   };
   const rows = FIXTURE_NATIVE.programs.map(({ key: _key, ...row }, i) => ({
     ...row,
     id: DEVICES[i],
     ...(row.host ? {} : { deviceId: "dev1" }),
-    encrypted: true,
-    ...Object.fromEntries(ENCRYPTED_ROW_FIELDS.map(field => [field, seal(row[field])])),
+    ...Object.fromEntries(SECRET_ROW_FIELDS.map(field => [field, seal(row[field])])),
   }));
   const dir = path.join(internals(harness).testDir, "iobroker-data", `${ADAPTER}.0`);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "programs.json"), `${JSON.stringify({ rows }, null, 2)}\n`);
+  fs.writeFileSync(path.join(dir, "call-budget.json"), `${JSON.stringify({ held: [] }, null, 2)}\n`);
 }
 
 /**
@@ -2971,7 +2933,7 @@ tests.integration(ADAPTER_DIR, {
           await seedInstanceData(harness, previous);
           await restoreMaskedSecrets(harness);
           maskedLeft = await maskedSecretsLeft(harness);
-          await resetInstanceNative(harness, await fixtureNative());
+          await resetInstanceNative(harness, await previousNative());
           // The inventory was written in FIRST_LANGUAGE: labels an adapter localises itself (`states`)
           // only compare in the same language.
           await setSystemLanguage(harness, FIRST_LANGUAGE);
