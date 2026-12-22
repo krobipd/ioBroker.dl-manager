@@ -59,7 +59,7 @@ src/lib/core/log-lines.ts        → rein: Sammelzeile des Starts (startLine), i
 src/lib/core/tree.ts             → ProgramTree: Gerät/Kanäle/Datenpunkte gegen den Schnappschuss abgleichen, itemKey
 src/lib/core/transitions.ts      → rein: welche Downloads seit der letzten Abfrage fertig/fehlgeschlagen sind (erste Abfrage: last.finishedTime)
 src/lib/known-objects.ts         → jede Löschung eines eigenen Objekts läuft über `forgetObject` in main.ts; ein Umzug (Flotten-Master
-                                   `datapoint-move.ts`, `mover` in main.ts) löscht über `deleteMoved` (an den
+                                   `datapoint-move.ts`, `makeMover` in main.ts) löscht über `deleteMoved` (an den
                                    Löschoptionen vorbei) und vergisst den Wert, der Baum wird nur beim Start gelesen
 src/lib/core/states.ts           → KnownStates: EIN Wertespeicher, jeder Zustand im Speicher verglichen; get (Karte, Baum),
                                    forget (fremder Schreibvorgang), remove (gelöschtes Objekt)

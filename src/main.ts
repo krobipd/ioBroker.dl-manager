@@ -205,9 +205,15 @@ class DownloadManagerAdapter extends utils.Adapter {
    * tree and values, a room, a function or an alias of the user straight to the database. An old id goes through the
    * known tree's `deleteMoved`, past the user's deletion options — the datapoint lives on under its new id, and a
    * recording deleted here would be the series its new id goes on with. Its value is forgotten with it.
+   *
+   * The values are read with one call when the first one is asked for, and carried on from there: a second move may
+   * take on what the first one wrote.
+   *
+   * @returns the access for one run of moves
    */
-  private get mover(): DatapointMoveAdapter {
+  private makeMover(): DatapointMoveAdapter {
     const own = (id: string): boolean => id.startsWith(`${this.namespace}.`);
+    let held: Record<string, unknown> | undefined;
     return {
       namespace: this.namespace,
       log: this.log,
@@ -219,8 +225,16 @@ class DownloadManagerAdapter extends utils.Adapter {
         return own(id) ? this.known.replace(id, whole) : this.setForeignObject(id, whole);
       },
       extendForeignObjectAsync: (id, part) => this.known.extend(id, part),
-      getStateAsync: id => this.getStateAsync(id),
-      setState: (id, state) => this.states.set(id, state as ioBroker.SettableState),
+      getStateAsync: async id => {
+        held ??= await this.getStatesAsync(`${this.namespace}.*`);
+        return held[id];
+      },
+      setState: async (id, state) => {
+        await this.states.set(id, state as ioBroker.SettableState);
+        if (held) {
+          held[id] = state;
+        }
+      },
       delForeignObjectAsync: async id => {
         await this.known.deleteMoved(id);
         this.states.forget(id);
@@ -230,7 +244,7 @@ class DownloadManagerAdapter extends utils.Adapter {
 
   /** Completes every move a stop interrupted — before the own tree is read, so the tree is read as it is now. */
   private async finishMoves(): Promise<void> {
-    for (const [from, moved] of await resumeMoves(this.mover, errText)) {
+    for (const [from, moved] of await resumeMoves(this.makeMover(), errText)) {
       this.log.info(`${from}: a move the last stop interrupted is complete — ${moved.objects} object(s)`);
     }
   }
@@ -243,7 +257,7 @@ class DownloadManagerAdapter extends utils.Adapter {
    */
   private async moveDevice(oldId: string, newId: string): Promise<void> {
     const ns = this.namespace;
-    const r = await moveDatapoints(this.mover, `${ns}.${oldId}`, `${ns}.${newId}`, errText);
+    const r = await moveDatapoints(this.makeMover(), `${ns}.${oldId}`, `${ns}.${newId}`, errText);
     this.log.info(
       `${oldId} is now ${newId} — ${r.objects} object(s), ${r.enums} room/function entr${r.enums === 1 ? "y" : "ies"}`,
     );
@@ -274,6 +288,7 @@ class DownloadManagerAdapter extends utils.Adapter {
    */
   private async moveLastValues(programIds: readonly string[]): Promise<void> {
     const ns = this.namespace;
+    const mover = this.makeMover();
     let values = 0;
     let entries = 0;
     for (const base of ["summary", ...programIds]) {
@@ -284,7 +299,7 @@ class DownloadManagerAdapter extends utils.Adapter {
       await this.known.extend(`${base}.${LAST_CHANNEL}`, lastChannelObject());
       for (const [from, to] of found) {
         const old = `${ns}.${base}.${from}`;
-        const r = await moveDatapoints(this.mover, old, `${ns}.${base}.${to}`, errText);
+        const r = await moveDatapoints(mover, old, `${ns}.${base}.${to}`, errText);
         values++;
         entries += r.enums;
       }

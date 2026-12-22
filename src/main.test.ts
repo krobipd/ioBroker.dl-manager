@@ -591,6 +591,44 @@ describe("DownloadManagerAdapter — start", () => {
     expect(h.store.logs.some(l => l.msg.startsWith("qbittorrent-nas is now qbittorrent-h1 — "))).toBe(true);
   });
 
+  it("reads the values a move carries with one call, not one by one", async () => {
+    const { h } = make();
+    await h.handlers.get("ready")?.();
+    await flush();
+    const single: string[] = [];
+    const bulk: string[] = [];
+    const { getStateAsync: one, getStatesAsync: all } = h;
+    h.getStateAsync = id => (single.push(id), one(id));
+    h.getStatesAsync = pattern => (bulk.push(pattern), all(pattern));
+    const inner = h as unknown as { moveDevice(from: string, to: string): Promise<void> };
+    await inner.moveDevice("qbittorrent-nas", "qbittorrent-h1");
+    expect(h.store.states.get("dl-manager.0.qbittorrent-h1.version")).toMatchObject({ val: "4.6" });
+    expect({ single, bulk }).toEqual({ single: [], bulk: ["dl-manager.0.*"] });
+  });
+
+  it("carries a value through two interrupted moves in a row", async () => {
+    const { h } = make();
+    const [first, second, last] = ["qbittorrent-a", "qbittorrent-b", "qbittorrent-h1"].map(id => `dl-manager.0.${id}`);
+    seedRows(h, [{ id: "qbittorrent-h1", enabled: true, type: "qbittorrent", name: "NAS", host: "h1" }]);
+    for (const [id, movingTo] of [
+      [first, second],
+      [second, last],
+    ]) {
+      await h.store.setForeignObject(id, {
+        type: "device",
+        common: { name: "NAS" },
+        native: { type: "qbittorrent", movingTo },
+      });
+    }
+    await h.store.setForeignObject(`${first}.last`, { type: "channel", common: { name: "l" }, native: {} });
+    await h.store.setForeignObject(`${first}.last.finished`, text());
+    h.store.states.set(`${first}.last.finished`, { val: "movie.mkv", ack: true, ts: 222, lc: 200, q: 1, from: "x" });
+    await h.handlers.get("ready")?.();
+    await flush();
+    expect([...h.store.objects.keys()].filter(id => id.startsWith(first) || id.startsWith(second))).toEqual([]);
+    expect(h.store.states.get(`${last}.last.finished`)).toMatchObject({ val: "movie.mkv", ts: 222, lc: 200, q: 1 });
+  });
+
   it("starts without touching its instance object when nothing is left over", async () => {
     const { h, polls } = make();
     h.instanceObject = { common: { supportedMessages: { deviceManager: true } }, native: {} };
