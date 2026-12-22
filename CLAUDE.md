@@ -192,17 +192,20 @@ krobi's decisions for this adapter. The register with his verbatim words lives i
   Seed-Servers), `TRANSFER_LIMIT_DOWN` hält `big` so lange am Laden. Was ein Programm dafür braucht, steht im Kopf seines
   Recorders.
 - **Objekt-Inventar** `test/inventory.js` + `test/fixture-hook.js` (ersetzt `fetch` nur im Adapter-Prozess): jeder
-  Programmtyp des Katalogs aus seinen Fixtures, Ergebnis `test/objects.inventory.json`; nur über `werkbank-run.py hand -- npm run test:inventory` (seit Runde 154 verweigert der Hook den direkten `with-werkstatt-lock.py`).
+  Programmtyp des Katalogs aus seinen Fixtures, Ergebnis `test/objects.inventory.json`; nur über `werkbank-run.py hand <schrittdatei>` mit
+  `Bau :: npm run build` als erster Zeile (der Test baut nicht selbst und misst sonst ein altes `build/`).
   Die Zeilen gehen wie bei 0.2.0 in `native.programs` (als ganzes Objekt geschrieben — `changeAdapterConfig` machte aus der
   Liste ein Objekt mit Zahlenschlüsseln), der Start zieht sie in den Speicher; Passwörter im Abzug maskiert, die
   Aufstiegs-Suite gibt dem gesäten Speicher-Objekt des Vorgängers die Fixture-Geheimnisse zurück (`restoreMaskedSecrets`,
   Werkzeug-Runde 67); jede Suite startet ohne den Datenordner der Instanz (`clearInstanceData`, Vorlage seit Runde 71 —
   der Harness leert pro Suite nur die Datenbank, eine liegengebliebene `programs.json` verdeckte die Übernahme); ab einem
-  Vorgänger 0.3.2 trägt kein Abzug die Programme mehr — `seedInstanceData` (Runde 75) schreibt dann `programs.json`, wie
-  der Vorgänger sie hinterließ (IDs, My.JD-Id `dev1`, `encrypted: true`, Geheimnisse mit dem Schlüssel der Testinstallation
-  verschlüsselt wie js-controllers `encrypt` — die Form von 0.4.x, die der Start einmal öffnet und an den Master gibt),
-  sonst richtete der Start die Programme über den gesäten Geräten neu ein;
-  `MOVES` (berechnet aus dem Vorgänger-Inventar) nennt die Umzüge von 0.3.0, deren Aufzeichnung ankommen muss.
+  Vorgänger 0.3.2 trägt kein Abzug die Programme mehr — `seedInstanceData` (Runde 75) schreibt dann den Datenordner, wie ihn
+  der Vorgänger 0.5.0 hinterließ: `programs.json` mit IDs, My.JD-Id `dev1` und jedem Geheimnis versiegelt wie vom Master
+  `data-file.ts` (mit dem Schlüssel der Testinstallation), dazu `call-budget.json`; sonst richtete der Start die Programme über
+  den gesäten Geräten neu ein; `previousNative` gibt die Einstellungen von 0.5.0, `MOVES` nennt die Umzüge seit dem Vorgänger
+  (leer: 0.5.0 hat jede Id von heute). Alle drei gelten je Vorgänger und werden vor jedem Release nachgezogen. Ein eigener Test
+  steht nie in einer Suite der Flottenvorlage (die Umschaltung auf `test/inventory-core.js` verlöre ihn); was nur die
+  committete Bestandsdatei liest, ist ein Unit-Test (Piktogramme, `device-icons.test.ts`).
 - **Paket-/Standard-Prüfung** `test/package.js`, `test/standards` (`iobroker-adapter-checks`),
   `test/readable-values.json` (Werte-Prüfung), `test/unit-values.json` (Paket-Regel `unit-value`: je Art eine Zahl der
   gespielten Fixture samt Einheit, im Datenpunkt umgerechnet angekommen; eine berechnete Art — Anteil, Restzeit, Summe,
