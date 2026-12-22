@@ -1877,22 +1877,6 @@ tests.integration(ADAPTER_DIR, {
         fs.writeFileSync(INVENTORY, `${JSON.stringify(objects, null, 2)}\n`);
       });
 
-      it("gives every device a pictogram that decodes to one of admin/icons/*.svg", async function () {
-        const objects = JSON.parse(fs.readFileSync(INVENTORY, "utf8"));
-        const iconDir = path.join(ADAPTER_DIR, "admin", "icons");
-        const files = new Set(
-          fs.readdirSync(iconDir).map(f => fs.readFileSync(path.join(iconDir, f), "utf8").replace(/\r\n/g, "\n")),
-        );
-        const devices = Object.entries(objects).filter(([, o]) => o.type === "device");
-        assert.ok(devices.length > 0, "no device in the inventory");
-        for (const [id, o] of devices) {
-          const icon = String(o.common?.icon ?? "");
-          assert.ok(icon.startsWith("data:image/svg+xml;base64,"), `${id}: icon is not an inline data URI`);
-          const svg = Buffer.from(icon.slice("data:image/svg+xml;base64,".length), "base64").toString("utf8");
-          assert.ok(files.has(svg), `${id}: icon is none of the pictogram files`);
-        }
-      });
-
       it("writes test/states.inventory.json", async function () {
         this.timeout(30000);
         const states = await dumpStates(harness);

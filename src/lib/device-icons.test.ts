@@ -56,6 +56,21 @@ describe("device pictograms (CLAUDE_PATTERNS.md § Geräte-Piktogramme)", () => 
     expect([...new Set(Object.values(ICON_BY_TYPE))].sort()).toEqual(files);
   });
 
+  // the tree the running adapter wrote (npm run test:inventory), not what deviceIcon() returns here
+  it("gives every device of the object inventory a pictogram that decodes to one of the files", () => {
+    const objects = JSON.parse(readFileSync(join(DIR, "..", "..", "test", "objects.inventory.json"), "utf8")) as Record<
+      string,
+      { type: string; common?: { icon?: string } }
+    >;
+    const files = readdirSync(DIR).map(readLf);
+    const devices = Object.entries(objects).filter(([, o]) => o.type === "device");
+    expect(devices.length).toBeGreaterThan(0);
+    for (const [id, o] of devices) {
+      const icon = String(o.common?.icon ?? "");
+      expect([id, icon.startsWith(ICON_URI_PREFIX) && files.includes(decode(icon))]).toEqual([id, true]);
+    }
+  });
+
   it("draws only with currentColor or none — a fixed colour vanishes in one theme family", () => {
     for (const f of readdirSync(DIR).filter(n => n.endsWith(".svg"))) {
       const svg = readFileSync(join(DIR, f), "utf8");
