@@ -155,10 +155,10 @@ The test button on a program's card asks the program once and shows its answer.
 - New: the switch "Also delete the files when removing" on the settings page and on the card of each program that can delete files, off by default
 - Changed: a download has no remove datapoint while its program cannot remove it as the switch says
 - Changed: requires js-controller 8.0.2 and admin 8.3.27
-- Fixed: the debug log no longer shows a password or API key typed into a program's dialog
-- Fixed: pausing all no longer stops halfway when a download ended meanwhile (rqbit, rTorrent, Tribler)
+- Fixed: a password or API key typed into a program's dialog no longer appears in the log
+- Fixed: with rqbit, rTorrent and Tribler, pausing all no longer stops halfway when a download ended meanwhile
 - Fixed: when the connection breaks off during pause all or resume all, the downloads already paused are resumed later
-- Fixed: a link added during a pause is held on the next poll when its first hold did not reach the program
+- Fixed: a link added during a pause no longer keeps loading when the program was briefly unreachable
 - Fixed: an rqbit 9 torrent paused during its check no longer ends the pause and shows as paused
 - Fixed: with rqbit 8, adding a link whose files are already there during a pause no longer fails; it is paused after its check
 - Fixed: Flood shows the infinite ratio of Deluge and qBittorrent instead of none
