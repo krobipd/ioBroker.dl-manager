@@ -466,6 +466,10 @@ describe("DownloadManagerAdapter — start", () => {
     expect([...h.store.objects.keys()].filter(id => id.startsWith(`${old}`))).toEqual([]);
     expect(h.store.objects.get(now)?.native.idScheme).toBe(3);
     expect(h.store.val("qbittorrent-h1.last.finished")).toBe("movie.mkv");
+    // the channel stands before the value moves below it
+    const written = [`${now}.last`, `${now}.last.finished`].map(id => h.store.objectLog.indexOf(id));
+    expect(written[0]).toBeGreaterThan(-1);
+    expect(written[0]).toBeLessThan(written[1]);
     expect(h.store.objects.get(`${now}.last.finished`)?.common.custom).toEqual({
       "history.0": { enabled: true, aliasId: `${old}.lastFinished` },
     });
@@ -592,6 +596,7 @@ describe("DownloadManagerAdapter — start", () => {
     h.instanceObject = { common: { supportedMessages: { deviceManager: true } }, native: {} };
     await h.handlers.get("ready")?.();
     expect(h.instanceWrites).toEqual([]);
+    expect(h.store.logs.filter(l => l.msg.includes('"last" value'))).toEqual([]);
     expect(polls()).toBe(1);
   });
 
