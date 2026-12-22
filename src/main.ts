@@ -7,13 +7,13 @@ import { checkPollInterval, parseMaxDownloads, parsePollInterval, parseTreeScope
 import { settleIds } from "./lib/core/device-id";
 import { readDevices } from "./lib/core/devices";
 import { ProgramManager, type ManagerAdapter } from "./lib/core/manager";
-import { moveObjects, type MoveAdapter } from "./lib/core/move";
 import { coveredBy, KnownObjects } from "./lib/known-objects";
 import { Serial } from "./lib/core/serial";
 import { KnownStates } from "./lib/core/states";
 import { isRow, ProgramStore, SECRET_FIELDS, STORE_FILE, STORE_ID, type SettingsRow } from "./lib/core/store";
 import { LAST_CHANNEL, lastChannelObject } from "./lib/core/tree";
 import { readDataFile, writeDataFile, type DataFileRead, type DataFileSecrets } from "./lib/data-file";
+import { moveDatapoints, resumeMoves, type DatapointMoveAdapter } from "./lib/datapoint-move";
 import { deviceIcon } from "./lib/device-icons";
 import { DlDeviceManagement, type DmHost } from "./lib/device-management";
 import { errText } from "./lib/err-text";
@@ -201,29 +201,49 @@ class DownloadManagerAdapter extends utils.Adapter {
   }
 
   /**
-   * The object and state access of a move (`move.ts`) — every write goes through the known tree and values. A move is
-   * no removal: the datapoint lives on under its new id, so the old one goes without the user's deletion options
-   * (`object-removal.ts` would keep it, or have its recording delete the history the new id's `aliasId` points at) —
-   * the known tree's `deleteMoved` deletes it and forgets it.
+   * The object and state access of a move (`datapoint-move.ts`) — every write below the instance goes through the known
+   * tree and values, a room, a function or an alias of the user straight to the database.
    */
-  private get mover(): MoveAdapter {
+  private get mover(): DatapointMoveAdapter {
     const own = (id: string): boolean => id.startsWith(`${this.namespace}.`);
     return {
       namespace: this.namespace,
       log: this.log,
-      getObjectList: params => this.getObjectListAsync(params),
-      getForeignObjects: (pattern, type) => this.foreignObjects(pattern, type),
+      getObjectListAsync: params => this.getObjectListAsync(params),
+      getForeignObjectsAsync: (pattern, type) => this.foreignObjects(pattern, type),
       getForeignObjectAsync: id => this.getForeignObjectAsync(id),
-      setForeignObject: (id, obj) => (own(id) ? this.known.replace(id, obj) : this.setForeignObject(id, obj)),
-      extendForeignObject: (id, patch) =>
-        own(id) ? this.known.extend(id, patch) : this.extendForeignObjectAsync(id, patch),
-      getForeignStates: pattern => this.getForeignStatesAsync(pattern),
-      setForeignState: (id, state) => this.states.set(id, state),
-      delForeignObject: async id => {
-        await this.known.deleteMoved(id, { recursive: false });
-        this.states.remove(id, { recursive: false });
+      setForeignObject: (id, obj) => {
+        const whole = obj as unknown as ioBroker.SettableObject;
+        return own(id) ? this.known.replace(id, whole) : this.setForeignObject(id, whole);
       },
+      extendForeignObjectAsync: (id, part) => this.known.extend(id, part),
+      getStateAsync: id => this.getStateAsync(id),
+      setState: (id, state) => this.states.set(id, state as ioBroker.SettableState),
+      delForeignObjectAsync: id => this.delForeignObjectAsync(id),
     };
+  }
+
+  /**
+   * The delete a move is handed: each old id goes through the known tree's `deleteMoved`, past the user's deletion
+   * options — the datapoint lives on under its new id, and a recording deleted here would be the series its new id
+   * goes on with. Its value is forgotten with it.
+   *
+   * @returns the delete for `moveDatapoints` and `resumeMoves`
+   */
+  private movedAway(): (ids: readonly string[]) => Promise<void> {
+    return async ids => {
+      for (const id of ids) {
+        await this.known.deleteMoved(id);
+        this.states.forget(id);
+      }
+    };
+  }
+
+  /** Completes every move a stop interrupted — before the own tree is read, so the tree is read as it is now. */
+  private async finishMoves(): Promise<void> {
+    for (const [from, moved] of await resumeMoves(this.mover, errText, this.movedAway())) {
+      this.log.info(`${from}: a move the last stop interrupted is complete — ${moved.objects} object(s)`);
+    }
   }
 
   /**
@@ -233,25 +253,19 @@ class DownloadManagerAdapter extends utils.Adapter {
    * @param newId the device id from now on
    */
   private async moveDevice(oldId: string, newId: string): Promise<void> {
-    const r = await moveObjects(this.mover, [[`${this.namespace}.${oldId}`, `${this.namespace}.${newId}`]], {
-      device: true,
-    });
+    const ns = this.namespace;
+    const r = await moveDatapoints(this.mover, `${ns}.${oldId}`, `${ns}.${newId}`, errText, this.movedAway());
     this.log.info(
       `${oldId} is now ${newId} — ${r.objects} object(s), ${r.enums} room/function entr${r.enums === 1 ? "y" : "ies"}`,
     );
   }
 
   /**
-   * Before the programs start: finishes a device move a stop interrupted, gives every row from before 0.3.0 its id
-   * (moving its device), and moves the "last" values into their channel.
+   * Before the programs start: gives every row from before 0.3.0 its id (moving its device), and moves the "last"
+   * values into their channel.
    */
   private async settleDevices(): Promise<void> {
     const devices = await readDevices(this.managerAdapter());
-    for (const [id, native] of devices) {
-      if (typeof native.movingTo === "string" && native.movingTo) {
-        await this.moveDevice(id, native.movingTo.slice(`${this.namespace}.`.length));
-      }
-    }
     const stored = await this.programs.read();
     const { rows, moves } = settleIds(stored, this.host ?? "");
     for (const [oldId, newId] of moves) {
@@ -270,7 +284,9 @@ class DownloadManagerAdapter extends utils.Adapter {
    * @param programIds the device ids of the programs
    */
   private async moveLastValues(programIds: readonly string[]): Promise<void> {
-    const pairs: [string, string][] = [];
+    const ns = this.namespace;
+    let values = 0;
+    let entries = 0;
     for (const base of ["summary", ...programIds]) {
       const found = LAST_MOVES.filter(([from]) => this.known.get(`${base}.${from}`) !== undefined);
       if (!found.length) {
@@ -278,13 +294,15 @@ class DownloadManagerAdapter extends utils.Adapter {
       }
       await this.known.extend(`${base}.${LAST_CHANNEL}`, lastChannelObject());
       for (const [from, to] of found) {
-        pairs.push([`${this.namespace}.${base}.${from}`, `${this.namespace}.${base}.${to}`]);
+        const old = `${ns}.${base}.${from}`;
+        const r = await moveDatapoints(this.mover, old, `${ns}.${base}.${to}`, errText, this.movedAway());
+        values++;
+        entries += r.enums;
       }
     }
-    if (pairs.length) {
-      const r = await moveObjects(this.mover, pairs);
-      this.log.info(`${pairs.length} "last" value(s) moved into the "${LAST_CHANNEL}" channels`);
-      this.log.debug(`last values: ${r.enums} room/function entries`);
+    if (values) {
+      this.log.info(`${values} "last" value(s) moved into the "${LAST_CHANNEL}" channels`);
+      this.log.debug(`last values: ${entries} room/function entries`);
     }
   }
 
@@ -497,11 +515,13 @@ class DownloadManagerAdapter extends utils.Adapter {
       if (await migrateNativeKeys(this, NATIVE_KEY_MIGRATIONS, errText)) {
         return;
       }
+      await this.finishMoves();
       await this.known.load();
       await this.states.load();
       this.log.debug(`start: own objects and values read`);
-      await this.refreshManifestObjects();
       await this.settleDevices();
+      // after the moves: a value moved onto a manifest object of `summary.last` brought its old name along
+      await this.refreshManifestObjects();
       this.log.debug(`start: devices settled`);
       this.deviceManagement = new DlDeviceManagement(this, this.dmHost());
       // the messages dm-utils leaves alone: the connection test for scripts, an answer for anything unknown

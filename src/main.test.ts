@@ -506,6 +506,87 @@ describe("DownloadManagerAdapter — start", () => {
     });
   });
 
+  const text = (
+    common: Record<string, unknown> = {},
+    native: Record<string, unknown> = {},
+  ): ioBroker.SettableObject => ({
+    type: "state",
+    common: { name: "x", type: "string", role: "text", read: true, write: false, ...common },
+    native,
+  });
+
+  it("completes a move the last stop interrupted — from the old objects, before it reads its tree", async () => {
+    const { h, polls } = make();
+    const old = "dl-manager.0.qbittorrent-nas";
+    const now = "dl-manager.0.qbittorrent-h1";
+    seedRows(h, [{ id: "qbittorrent-h1", enabled: true, type: "qbittorrent", name: "NAS", host: "h1" }]);
+    await h.store.setForeignObject(old, {
+      type: "device",
+      common: { name: "NAS" },
+      native: { type: "qbittorrent", movingTo: now },
+    });
+    const memory = { emulatedPause: { paused: true, keys: ["k1"] } };
+    await h.store.setForeignObject(`${old}.paused`, text({}, memory));
+    await h.store.setForeignObject(`${old}.last`, { type: "channel", common: { name: "l" }, native: {} });
+    await h.store.setForeignObject(`${old}.last.finished`, text({ custom: { "history.0": { enabled: true } } }));
+    h.store.states.set(`${old}.last.finished`, { val: "movie.mkv", ack: true, ts: 222, lc: 200, q: 1, from: "x" });
+    // the copy had begun: the new device stands, one datapoint of it still without its value
+    await h.store.setForeignObject(now, { type: "device", common: { name: "NAS" }, native: { type: "qbittorrent" } });
+    await h.store.setForeignObject(`${now}.last.finished`, text());
+    await h.handlers.get("ready")?.();
+    await flush();
+    expect([...h.store.objects.keys()].filter(id => id === old || id.startsWith(`${old}.`))).toEqual([]);
+    expect(h.store.objects.get(now)?.native).not.toHaveProperty("movingTo");
+    expect(h.store.objects.get(`${now}.paused`)?.native).toMatchObject(memory);
+    expect(h.store.states.get(`${now}.last.finished`)).toMatchObject({ val: "movie.mkv", ts: 222, lc: 200, q: 1 });
+    expect(h.store.objects.get(`${now}.last.finished`)?.common.custom).toEqual({
+      "history.0": { enabled: true, aliasId: `${old}.last.finished` },
+    });
+    expect(h.store.logs.filter(l => l.msg.includes("interrupted"))).toEqual([
+      { level: "info", msg: `${old}: a move the last stop interrupted is complete — 4 object(s)` },
+    ]);
+    expect(polls()).toBe(1);
+  });
+
+  it("moves the last values of the summary onto the manifest's datapoints, value and alias with them, named as today", async () => {
+    const { h } = make();
+    const from = "dl-manager.0.summary.lastFinished";
+    const to = "dl-manager.0.summary.last.finished";
+    await h.store.setForeignObject(from, text({ name: "Last finished (old)" }));
+    h.store.states.set(from, { val: "movie.mkv", ack: true, ts: 50, lc: 40, q: 0, from: "x" });
+    // js-controller creates the manifest object with its default before the start
+    await h.store.setForeignObject(to, text({ name: "manifest" }));
+    h.store.states.set(to, { val: "", ack: true, ts: 60, lc: 60, q: 0x20, from: "x" });
+    await h.store.setForeignObject("alias.0.last", text({ alias: { id: from } }));
+    await h.handlers.get("ready")?.();
+    await flush();
+    expect(h.store.objects.has(from)).toBe(false);
+    expect(h.store.states.get(to)).toMatchObject({ val: "movie.mkv", ack: true, ts: 50, lc: 40 });
+    expect(h.store.objects.get(to)?.common.name).toEqual({ en: "lastFinished" });
+    expect((h.store.objects.get("alias.0.last")?.common as { alias: unknown }).alias).toEqual({ id: to });
+    expect(h.store.logs.some(l => l.msg === '1 "last" value(s) moved into the "last" channels')).toBe(true);
+  });
+
+  it("knows a device it moved while running under its new id only — object and value", async () => {
+    const { h } = make();
+    await h.handlers.get("ready")?.();
+    await flush();
+    const inner = h as unknown as {
+      moveDevice(from: string, to: string): Promise<void>;
+      known: { get(id: string): unknown };
+      states: { get(id: string): unknown };
+    };
+    expect(inner.states.get("qbittorrent-nas.version")).toBe("4.6");
+    await inner.moveDevice("qbittorrent-nas", "qbittorrent-h1");
+    expect([inner.known.get("qbittorrent-nas"), inner.states.get("qbittorrent-nas.version")]).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(inner.known.get("qbittorrent-h1.version")).toBeDefined();
+    expect(inner.states.get("qbittorrent-h1.version")).toBe("4.6");
+    expect(h.store.logs.some(l => l.msg.startsWith("qbittorrent-nas is now qbittorrent-h1 — "))).toBe(true);
+  });
+
   it("starts without touching its instance object when nothing is left over", async () => {
     const { h, polls } = make();
     h.instanceObject = { common: { supportedMessages: { deviceManager: true } }, native: {} };

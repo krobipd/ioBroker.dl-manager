@@ -394,7 +394,7 @@ export class KnownObjects {
   }
 
   /**
-   * The delete of a move — the `remove` a caller hands to `moveWithEnums`/`moveAllWithEnums` (`enum-carry.ts`): the old
+   * The delete of a move — the `remove` a caller hands to `moveDatapoints` (`datapoint-move.ts`), one id at a time: the old
    * id goes with `delObjectAsync`, never through the user's deletion options, because the datapoint lives on under its
    * new id ("A move is no removal", `object-removal.ts`); it is forgotten, with `recursive` its children too, so the
    * store never holds an id the move took away. The release run (consistency level 2) reports a call outside a move.

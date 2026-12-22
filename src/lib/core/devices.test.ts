@@ -13,11 +13,11 @@ describe("readDevices", () => {
     const found = await readDevices(
       adapter({
         "dl-manager.0.transmission-nas": { native: { type: "transmission", address: "http://nas:9091" } },
-        "dl-manager.0.jdownloader-cloud": { native: { type: "jdownloader-cloud", movingTo: "dl-manager.0.jd-1" } },
+        "dl-manager.0.jdownloader-cloud": { native: { type: "jdownloader-cloud", address: null } },
       }),
     );
     expect([...found.keys()]).toEqual(["transmission-nas", "jdownloader-cloud"]);
-    expect(found.get("jdownloader-cloud")?.movingTo).toBe("dl-manager.0.jd-1");
+    expect(found.get("transmission-nas")?.address).toBe("http://nas:9091");
   });
 
   it("never takes the instance's own roots, a device below the root or one the adapter did not write", async () => {

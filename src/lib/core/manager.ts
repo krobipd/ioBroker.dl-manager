@@ -29,7 +29,7 @@ export interface ManagerDeps {
   find: (type: string) => ProgramEntry | undefined;
   /** Actionable problems (rejected login): raised by a runner, forgotten when the program's card changes. */
   problems: RunnerDeps["problems"] & { forget(key: string): void };
-  /** Moves a program's device with everything below it to a new id (`move.ts`). */
+  /** Moves a program's device with everything below it to a new id (`datapoint-move.ts`). */
   moveDevice: (oldId: string, newId: string) => Promise<void>;
   /** My.JDownloader named the id of a program's instance (first connect) — the adapter stores it. */
   onDeviceId?: (programId: string, deviceId: string) => void;

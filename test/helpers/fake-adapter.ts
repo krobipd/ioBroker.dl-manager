@@ -233,7 +233,9 @@ export class FakeAdapter {
       this.orphanWrites.push(key);
     }
     this.writeLog.push({ id, val: state.val ?? null });
-    this.states.set(key, { ...(state as ioBroker.State), ts: Date.now(), lc: Date.now() });
+    // js-controller keeps the `ts` and `lc` it is given — a moved value brings its own
+    const { ts = Date.now(), lc = Date.now() } = state as Partial<ioBroker.State>;
+    this.states.set(key, { ...(state as ioBroker.State), ts, lc });
     this.stateWrites++;
     return Promise.resolve();
   }

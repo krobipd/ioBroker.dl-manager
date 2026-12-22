@@ -34,7 +34,9 @@ vi.mock("@iobroker/adapter-core", async () => {
   const { FakeAdapter } = await import("../lib/adapter-fake.js");
   return {
     Adapter: class extends FakeAdapter {
-      adapterDir = "/opt/iobroker/node_modules/iobroker.dl-manager";
+      constructor(options: ConstructorParameters<typeof FakeAdapter>[0]) {
+        super({ ...options, dirname: "/opt/iobroker/node_modules/iobroker.dl-manager" });
+      }
     },
     getAbsoluteInstanceDataDir: () => "/opt/iobroker/iobroker-data/dl-manager.0",
     I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },

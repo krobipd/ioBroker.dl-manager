@@ -11,8 +11,6 @@ export interface DeviceNative {
   address?: unknown;
   /** The id scheme the device id follows (`device-id.ts`). */
   idScheme?: unknown;
-  /** A move to this device id is under way (`move.ts`). */
-  movingTo?: unknown;
 }
 
 /** The adapter methods the device handling needs. */
