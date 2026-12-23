@@ -1,7 +1,7 @@
 import { recordIn, recordMapIn } from "../../core/answer";
 import { ProtocolError } from "../../core/errors";
 import { RATIO_INFINITE, type DownloadItem, type ProgramSnapshot, type Status } from "../../core/model";
-import { statusFrom } from "../../core/status";
+import { heldStatus, loadingStatus, statusFrom } from "../../core/status";
 import { asRecord, asText, epochMs, eta, nonNegative, sizeOf } from "../../core/units";
 
 /** A torrent of `sync/maindata` — only the fields the adapter reads. */
@@ -151,6 +151,39 @@ export function qbRunning(m: MaindataState): Set<string> {
 }
 
 /**
+ * @param version `app/version`
+ * @returns whether this version has a real session pause (5.3, WebAPI 2.16.2)
+ */
+export function hasSessionPause(version: string): boolean {
+  const [major, minor] = parseQbVersion(version);
+  return major > 5 || (major === 5 && minor >= 3);
+}
+
+/**
+ * @param version `app/version`
+ * @param m the merged maindata
+ * @returns whether the session is paused, undefined where qBittorrent has no session pause
+ */
+export function sessionPaused(version: string, m: MaindataState): boolean | undefined {
+  const session = m.serverState.session_state;
+  return hasSessionPause(version) && typeof session === "boolean" ? session : undefined;
+}
+
+/**
+ * What a torrent shows while the session is paused: the pause leaves the torrent's own state as it was.
+ *
+ * @param raw the torrent's `state`
+ * @param status the status of that state
+ * @returns the status it shows
+ */
+function inPausedSession(raw: string, status: Status): Status {
+  if (raw === "checkingResumeData") {
+    return status;
+  }
+  return raw === "checkingUP" ? "completed" : heldStatus(status);
+}
+
+/**
  * One poll into the common model.
  *
  * @param version `app/version`
@@ -165,9 +198,12 @@ export function toSnapshot(
   paused: boolean,
   debug: (msg: string) => void,
 ): ProgramSnapshot {
+  const held = sessionPaused(version, m) === true;
   const items: DownloadItem[] = Object.entries(m.torrents).map(([hash, t]) => {
     const raw = typeof t.state === "string" ? t.state : "unknown";
-    const status = mapQbState(raw, debug);
+    // a forced torrent keeps its state without a rate, where qBittorrent calls every other one stalledDL
+    const own = raw === "forcedDL" ? loadingStatus(nonNegative(t.dlspeed)) : mapQbState(raw, debug);
+    const status = held ? inPausedSession(raw, own) : own;
     return {
       key: hash,
       name: typeof t.name === "string" ? t.name : hash,

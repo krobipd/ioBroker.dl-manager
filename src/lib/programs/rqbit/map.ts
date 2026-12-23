@@ -1,8 +1,8 @@
 import { recordIn } from "../../core/answer";
 import { ProtocolError } from "../../core/errors";
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
-import { statusFrom } from "../../core/status";
-import { asRecord, asText, nonNegative, num, round2, sizeOf } from "../../core/units";
+import { loadingStatus, statusFrom } from "../../core/status";
+import { asRecord, asText, nonNegative, num, ratioOf, sizeOf } from "../../core/units";
 
 /** Bytes per "mbps" of rqbit — a Speed is MiB/s (`Speed::as_bytes`, torrent_state/stats.rs). */
 const MIB = 1024 * 1024;
@@ -69,18 +69,16 @@ export function stateOf(stats: RqStats): string {
 
 /**
  * @param stats the torrent's stats
- * @returns the raw key of the status table — `live:stalled` is a live torrent that wants bytes and has no peer to get
- *   them from and nothing coming in (rqbit has no state of its own for it)
+ * @returns the raw key of the status table — `live:stalled` is a live torrent that wants bytes and gets none (rqbit has
+ *   no state of its own for it); a magnet is listed only once its metadata is there
  */
 export function rawStatus(stats: RqStats): string {
   const state = stateOf(stats);
   if (stats.finished === true) {
     return `${state}:done`;
   }
-  const live = asRecord(stats.live);
-  const peers = num(asRecord(asRecord(live.snapshot).peer_stats).live);
-  const speed = num(asRecord(live.download_speed).mbps);
-  return state === "live" && stats.live && peers === 0 && !speed ? "live:stalled" : `${state}:left`;
+  const rate = speedBps(asRecord(stats.live).download_speed);
+  return state === "live" && loadingStatus(rate) === "waiting" ? "live:stalled" : `${state}:left`;
 }
 
 /**
@@ -169,9 +167,8 @@ export function toSnapshot(
     const live = asRecord(s.live);
     const status = mapRqStatus(rawStatus(s), debug);
     // while initializing these are the bytes checked so far — they grow during the check (9.1.0 `checking` 4194304,
-    // `checking-paused` 8388608) — as qBittorrent's `completed`; not again: empty while checking, Tribler alone does that
+    // `checking-paused` 8388608) — as qBittorrent's `completed`
     const done = nonNegative(s.progress_bytes);
-    const up = nonNegative(s.uploaded_bytes);
     const left = asRecord(asRecord(live.time_remaining).duration);
     items.push({
       key: t.info_hash,
@@ -182,7 +179,7 @@ export function toSnapshot(
       speedBps: s.live ? speedBps(live.download_speed) : null,
       uploadBps: s.live ? speedBps(live.upload_speed) : null,
       // what rqbit has on disk is the base — it does not tell loaded from found data (Sonarr RQbitProxy does the same)
-      ratio: done && up !== null ? round2(up / done) : null,
+      ratio: ratioOf(nonNegative(s.uploaded_bytes), done),
       etaSeconds: status === "downloading" ? nonNegative(num(left.secs)) : null,
       error: asText(s.error),
     });

@@ -1,22 +1,32 @@
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
-import { statusFrom } from "../../core/status";
-import { asRecord, asText, nonNegative, sizeOf } from "../../core/units";
+import { loadingStatus, statusFrom, type Loading } from "../../core/status";
+import { asRecord, asText, nonNegative, ratioOf, sizeOf } from "../../core/units";
 
 /**
- * Raw key = status, `:seed` = a torrent that only seeds (`seeder: "true"`), `:0` = download speed 0. `removed` and
- * entries followed by another are not shown.
+ * Raw key = status, `:seed` = a torrent that has every byte (`seeder: "true"`), `:0` = download speed 0, `:check` = its
+ * data is checked or waits for that (`verifiedLength`, `verifyIntegrityPending` — RpcMethodImpl.cc). `removed` and entries
+ * followed by another are not shown.
  */
 export const statusTable = [
   ["active", "downloading"],
   ["active:seed", "seeding"],
   ["active:0", "waiting"],
+  ["active:metadata", "checking"],
+  ["active:check", "checking"],
   ["waiting", "queued"],
+  ["waiting:seed", "seeding"],
   ["paused", "paused"],
+  ["paused:seed", "completed"],
   ["complete", "completed"],
   ["error", "failed"],
 ] as const satisfies readonly (readonly [string, Status])[];
 
 const STATUS = new Map<string, Status>(statusTable);
+const LOADING: Readonly<Record<Loading, string>> = {
+  downloading: "active",
+  waiting: "active:0",
+  checking: "active:metadata",
+};
 
 /**
  * @param raw a key of the status table
@@ -34,11 +44,19 @@ export function mapAriaStatus(raw: string | number, debug: (msg: string) => void
  */
 function rawStatus(e: Record<string, unknown>, speed: number | null): string {
   const status = String(e.status);
+  if (status === "active" && (e.verifiedLength !== undefined || e.verifyIntegrityPending === "true")) {
+    return "active:check";
+  }
+  // a seeding torrent loads nothing: it is not waiting, it is done and gives back
+  if (e.seeder === "true" && (status === "active" || status === "waiting" || status === "paused")) {
+    return `${status}:seed`;
+  }
   if (status !== "active") {
     return status;
   }
-  // a seeding torrent loads nothing: it is not waiting, it is done and gives back
-  return e.seeder === "true" ? "active:seed" : speed === 0 ? "active:0" : "active";
+  // a magnet without its metadata is a torrent without `info` (recording `metadata`)
+  const metadata = e.bittorrent === undefined || asRecord(e.bittorrent).info !== undefined;
+  return LOADING[loadingStatus(speed, metadata)];
 }
 
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -101,7 +119,7 @@ export function toSnapshot(
       speedBps: speed,
       uploadBps: nonNegative(e.uploadSpeed),
       // aria2 reports no ratio: what a torrent gave back over what it has
-      ratio: torrent && done ? (nonNegative(e.uploadLength) ?? 0) / done : null,
+      ratio: torrent ? ratioOf(nonNegative(e.uploadLength), done) : null,
       etaSeconds: speed && size !== null && done !== null && size > done ? Math.round((size - done) / speed) : null,
       error:
         status === "failed"

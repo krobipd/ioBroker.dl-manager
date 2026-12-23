@@ -57,6 +57,35 @@ describe("NZBGet snapshot from the recorded answers", () => {
   }
 });
 
+describe("NZBGet sizes", () => {
+  const lo = (name: string, v: number): Record<string, number> => ({ [`${name}Hi`]: 0, [`${name}Lo`]: v });
+  const items = (groups: unknown[], history: unknown[] = []): ReturnType<typeof toSnapshot>["items"] =>
+    toSnapshot("26.3", {}, groups, history, () => undefined).items;
+
+  it("leaves out the repair files NZBGet holds back, but not a job the user paused", () => {
+    const sizes = { ...lo("FileSize", 1000), ...lo("RemainingSize", 400), ...lo("PausedSize", 100) };
+    const [loads, stands] = items([
+      { NZBID: 1, Status: "DOWNLOADING", ...sizes },
+      { NZBID: 2, Status: "PAUSED", ...sizes, ...lo("PausedSize", 400) },
+    ]);
+    expect(loads).toMatchObject({ sizeBytes: 900, doneBytes: 600 });
+    expect(stands).toMatchObject({ sizeBytes: 1000, doneBytes: 600 });
+  });
+
+  it("gives a finished job what it loaded as its size, a failed one its own", () => {
+    const sizes = { ...lo("FileSize", 1000), ...lo("DownloadedSize", 900) };
+    const [done, over, failed] = items(
+      [],
+      [
+        { NZBID: 1, Status: "SUCCESS/ALL", ...sizes },
+        { NZBID: 2, Status: "SUCCESS/ALL", ...sizes, ...lo("DownloadedSize", 1070) },
+        { NZBID: 3, Status: "FAILURE/PAR", ...sizes },
+      ],
+    );
+    expect([done.sizeBytes, over.sizeBytes, failed.sizeBytes]).toEqual([900, 1000, 1000]);
+  });
+});
+
 describe("NZBGet status (written out, not taken from map.ts)", () => {
   const map = (raw: string): string => mapNzbStatus(raw, () => undefined);
 

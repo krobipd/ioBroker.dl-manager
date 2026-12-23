@@ -12,7 +12,7 @@ import { idIn, recordIn, recordsIn } from "../../core/answer";
 import { asText, toKiB } from "../../core/units";
 import { RETRY_EXTRA } from "../retry-extra";
 import { SabClient } from "./client";
-import { toSnapshot } from "./map";
+import { toSnapshot, userPause } from "./map";
 
 /** History entries the driver mirrors — without a limit SABnzbd applies its own (short) history_limit. */
 const HISTORY_LIMIT = "1000";
@@ -46,6 +46,8 @@ export class SabDriver implements ProgramDriver {
   private historyUpdate = "0";
   private history: unknown[] = [];
   private inQueue = new Set<string>();
+  /** The user's pause as last seen or sent — SABnzbd's own pause for post-processing looks the same without a job. */
+  private paused: boolean | undefined;
 
   /**
    * @param cfg the settings row
@@ -77,9 +79,8 @@ export class SabDriver implements ProgramDriver {
       this.historyUpdate = typeof update === "number" || typeof update === "string" ? String(update) : "0";
     }
     this.inQueue = new Set(slots);
-    const status = (await this.client.call({ mode: "status", skip_dashboard: "1" })).status;
-    const ppPause = (status as { pp_pause_event?: unknown } | null | undefined)?.pp_pause_event === true;
-    return toSnapshot(queue, this.history, m => this.deps.log.debug(m), ppPause);
+    this.paused = userPause(queue, this.history, this.paused);
+    return toSnapshot(queue, this.history, m => this.deps.log.debug(m), this.paused);
   }
 
   /**
@@ -169,9 +170,11 @@ export class SabDriver implements ProgramDriver {
         return;
       case "pauseAll":
         await this.client.call({ mode: "pause" });
+        this.paused = true;
         return;
       case "resumeAll":
         await this.client.call({ mode: "resume" });
+        this.paused = false;
         return;
       case "setSpeedLimit":
         // with a unit: a bare 1–100 would be a percentage of bandwidth_max

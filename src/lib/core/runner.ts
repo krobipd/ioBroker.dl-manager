@@ -1,10 +1,18 @@
 import { errText } from "../err-text";
 import { LogOnce } from "../log-once";
-import { classify } from "./errors";
+import { classify, ProtocolError } from "./errors";
 import type { HttpTimers } from "./http";
 import type { LoginHint } from "./login-hint";
-import type { AdapterLog, Command, ProgramDriver, ProgramSnapshot } from "./model";
+import {
+  STATUSES,
+  type AdapterLog,
+  type Command,
+  type ProgramDriver,
+  type ProgramSnapshot,
+  type Status,
+} from "./model";
 import { redact } from "./redact";
+import { shownSnapshot } from "./shown";
 import type { ProgramEvents } from "./tree";
 
 /** The same failure text is warned once in this window per program — repeats go to debug, also after a good poll. */
@@ -16,6 +24,11 @@ export const WARN_MEMORY = 20;
  * errors) — an interval set longer stays as it is; a good poll, a command and a push ask at once again.
  */
 export const BACKOFF_MAX_MS = 120_000;
+
+/** A download in one of these has nothing to pause. */
+const STANDS: ReadonlySet<Status> = new Set<Status>(["paused", "completed", "failed"]);
+/** A download in one of these has nothing to resume. */
+const GOES_ON: ReadonlySet<Status> = new Set<Status>(STATUSES.filter(s => s !== "paused" && s !== "failed"));
 
 /**
  * @param intervalMs the program's poll interval
@@ -149,7 +162,9 @@ export class ProgramRunner {
   }
 
   /**
-   * Sends a command and polls right after it.
+   * Sends a command and polls right after it. A refused pause or resume of a download that already stands or runs as the
+   * user asked is no failure: some programs refuse it, the others take it, and the user sees the same (core decision
+   * D-13).
    *
    * @param cmd the command
    */
@@ -157,7 +172,21 @@ export class ProgramRunner {
     if (this._lockedByAuth) {
       throw new Error(`${this.id}: the program refused the login — ${this.login.action}`);
     }
-    await this.driver.command(cmd);
+    try {
+      await this.driver.command(cmd);
+    } catch (err: unknown) {
+      if (!(err instanceof ProtocolError) || (cmd.kind !== "pause" && cmd.kind !== "resume")) {
+        throw err;
+      }
+      // a poll under way may have read the program before
+      await this.polling;
+      await this.pollNow();
+      const status = this._lastSnapshot?.items.find(i => i.key === cmd.key)?.status;
+      if (status === undefined || !(cmd.kind === "pause" ? STANDS : GOES_ON).has(status)) {
+        throw err;
+      }
+      return;
+    }
     void this.pollNow();
   }
 
@@ -199,7 +228,7 @@ export class ProgramRunner {
 
   private async poll(): Promise<void> {
     try {
-      const snapshot = await this.driver.poll();
+      const snapshot = shownSnapshot(await this.driver.poll());
       if (this.stopped) {
         return;
       }

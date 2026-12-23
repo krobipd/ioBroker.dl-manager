@@ -123,6 +123,14 @@ describe("aria2 torrents", () => {
     expect(one(torrent({ seeder: "false", downloadSpeed: "10", completedLength: "500" })).status).toBe("downloading");
   });
 
+  it("calls a magnet without its metadata checking", () => {
+    const magnet = snap("metadata").items.find(i => i.name.includes("nobody-seeds-this"));
+    expect(magnet).toMatchObject({ status: "checking", sizeBytes: null });
+    // peers send the metadata, a file from a web server has none
+    expect(one(torrent({ bittorrent: { announceList: [] }, downloadSpeed: "10" })).status).toBe("checking");
+    expect(one({ gid: "h", status: "active", downloadSpeed: "10" }).status).toBe("downloading");
+  });
+
   it("gives a torrent its ratio from what it gave back over what it has, a plain download none (B5)", () => {
     expect(one(torrent({ seeder: "true" })).ratio).toBe(0.5);
     expect(one(torrent({ completedLength: "0", uploadLength: "0" })).ratio).toBeNull();

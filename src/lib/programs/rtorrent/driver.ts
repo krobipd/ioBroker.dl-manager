@@ -81,10 +81,10 @@ export class RtDriver implements ProgramDriver {
   public async command(cmd: Command): Promise<void> {
     switch (cmd.kind) {
       case "pause":
-        await this.client.call("d.stop", cmd.key);
+        await this.pause.pauseOne(cmd.key, k => this.client.call("d.stop", k));
         return;
       case "resume":
-        await this.client.call(this.halted.has(cmd.key) ? "d.resume" : "d.start", cmd.key);
+        await this.pause.resumeOne(cmd.key, k => this.wake(k));
         return;
       case "remove":
         // d.erase takes the torrent out of the session and leaves its files — ruTorrent deletes data only when it set
@@ -116,7 +116,7 @@ export class RtDriver implements ProgramDriver {
         return;
       case "resumeAll":
         await this.pause.resumeEach(
-          k => this.client.call("d.start", k),
+          k => this.wake(k),
           (k, err) => this.deps.log.debug(`rtorrent: ${k} not resumed — ${errText(err)}`),
         );
         return;
@@ -149,8 +149,19 @@ export class RtDriver implements ProgramDriver {
     // its hash check and starts by itself after it (recording `checking`); d.stop ends the check (`check-stopped`)
     this.running = torrents.filter(t => t.open && t.state && (t.active || t.hashing)).map(t => t.hash);
     this.halted = new Set(torrents.filter(t => t.open && t.state && !t.active && !t.hashing).map(t => t.hash));
-    const paused = await this.pause.observe(new Set(this.running), new Set(torrents.map(t => t.hash)));
-    return toSnapshot(version, torrents, { down, up, downMax, upMax }, paused, m => this.deps.log.debug(m));
+    const debug = (m: string): void => this.deps.log.debug(m);
+    const paused = await this.pause.observe(
+      new Set(this.running),
+      new Set(torrents.map(t => t.hash)),
+      k => this.client.call("d.stop", k),
+      (k, err) => debug(`rtorrent: ${k} not paused — ${errText(err)}`),
+    );
+    return this.pause.shown(toSnapshot(version, torrents, { down, up, downMax, upMax }, paused, debug));
+  }
+
+  /** @param key the torrent to start, or to resume when `d.pause` halted it */
+  private async wake(key: string): Promise<void> {
+    await this.client.call(this.halted.has(key) ? "d.resume" : "d.start", key);
   }
 
   /**

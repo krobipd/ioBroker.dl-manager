@@ -61,6 +61,7 @@ describe("Deluge snapshot from the recorded answers", () => {
 
     it(`maps checking, completed and the session pause of ${version}`, () => {
       expect(snap("checking").items.find(i => i.name === "check.bin")?.status).toBe("checking");
+      expect(snap("metadata").items.find(i => i.name === "nobody-seeds-this")?.status).toBe("checking");
       expect(snap("completed").items.find(i => i.name === "done.bin")?.status).toBe("completed");
       expect(snap("completed").items.find(i => i.name === "nobody-seeds-this")?.status).toBe("paused");
       expect(snap("session-paused").status.paused).toBe(true);
@@ -73,10 +74,11 @@ describe("Deluge snapshot from the recorded answers", () => {
 });
 
 describe("Deluge edge values", () => {
-  it("calls a torrent without speed but with peers downloading, and a negative size unknown", () => {
-    expect(
-      dlStatus({ state: "Downloading", download_payload_rate: 0, num_peers: 3, num_seeds: 0 }, () => undefined).status,
-    ).toBe("downloading");
+  it("calls a torrent without a rate waiting, one without its metadata checking, and a negative size unknown", () => {
+    const t = { state: "Downloading", download_payload_rate: 0, total_wanted: 1000 };
+    expect(dlStatus(t, () => undefined).status).toBe("waiting");
+    expect(dlStatus({ ...t, download_payload_rate: 5 }, () => undefined).status).toBe("downloading");
+    expect(dlStatus({ ...t, download_payload_rate: 5, total_wanted: 0 }, () => undefined).status).toBe("checking");
     const snap = toSnapshot(
       "2.2.0",
       { torrents: { h: { state: "Queued", total_wanted: -1 } } },

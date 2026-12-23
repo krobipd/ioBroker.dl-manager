@@ -37,6 +37,19 @@ describe("µTorrent's rows", () => {
     expect(rawStatus(torrentOf(row(136)))).toBe("Status_Incomplete");
   });
 
+  it("tells a started torrent that loads from one without a rate and a magnet without its metadata", () => {
+    expect(item(201).status).toBe("downloading");
+    // recording `finished`: "Finding peers", 0 B/s
+    expect(item(201, { 9: 0 })).toMatchObject({ status: "waiting", speedBps: 0, etaSeconds: null });
+    // it still gives back what it has
+    expect(item(201, { 8: 70, 9: 0 }).uploadBps).toBe(70);
+    // recording `metadata`: 0 bytes
+    expect(item(201, { 3: 0, 9: 0, 18: 0 }).status).toBe("checking");
+    expect(item(201, { 3: 0, 18: 0 }).status).toBe("checking");
+    // a finished one seeds, whatever its rate
+    expect(item(201, { 4: 1000, 9: 0 }).status).toBe("seeding");
+  });
+
   it("halts what is started or queued and not paused — never a stopped, failed or paused one", () => {
     expect([201, 200, 137, 194].map(runs)).toEqual([true, true, true, true]);
     expect([136, 152, 233, 232, 130].map(runs)).toEqual([false, false, false, false, false]);

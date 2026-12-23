@@ -4,6 +4,7 @@ import { parseResponse } from "./xmlrpc";
 import {
   FIELDS,
   errorOf,
+  labelOf,
   limitBps,
   mapRtStatus,
   rawStatus,
@@ -50,7 +51,7 @@ const base: RtTorrent = {
   down: 10,
   up: 0,
   ratio: 0,
-  peers: 1,
+
   message: "",
   label: "",
   loaded: null,
@@ -76,9 +77,12 @@ describe("rTorrent status", () => {
     expect(key({ checking: 1, hashing: 1, active: 0 })).toBe("checking");
     expect(key({ hashing: 2 })).toBe("hashing");
     expect(key({})).toBe("active:left");
-    expect(key({ peers: 0, down: 0 })).toBe("active:stalled");
-    expect(key({ peers: 0, down: 5 })).toBe("active:left");
-    expect(key({ complete: 1, peers: 0, down: 0 })).toBe("active:done");
+    expect(key({ down: 0 })).toBe("active:stalled");
+    expect(key({ name: "H.meta", down: 5 })).toBe("active:metadata");
+    // a torrent someone named so is none
+    expect(key({ name: "other.meta", down: 5 })).toBe("active:left");
+    expect(key({ name: "H.meta", state: 0, active: 0 })).toBe("stopped:left");
+    expect(key({ complete: 1, down: 0 })).toBe("active:done");
     expect(key({ active: 0 })).toBe("paused:left");
     expect(key({ state: 0, active: 0 })).toBe("stopped:left");
     expect(key({ state: 0, active: 0, message: 'Tracker: [Failure reason "unregistered torrent"]' })).toBe(
@@ -159,7 +163,8 @@ describe("rTorrent snapshot from the recorded answers", () => {
       expect(byName("checking")["check.bin"].status).toBe("checking");
       expect(byName("stalled")["stopped.bin"]).toMatchObject({ status: "waiting", etaSeconds: null });
       const meta = Object.values(byName("metadata")).find(i => i.name.endsWith(".meta"));
-      expect(meta?.status).toBe("waiting");
+      // rTorrent lists the magnet with 1 byte until it knows the size
+      expect(meta).toMatchObject({ status: "checking", sizeBytes: null, doneBytes: null });
       expect(byName("missing")["gone.bin"]).toMatchObject({
         status: "failed",
         error: "Download registered as completed, but hash check returned unfinished chunks.",
@@ -222,12 +227,26 @@ describe("rTorrent snapshot edge values", () => {
     expect(s.status).toMatchObject({ paused: true, downloadBps: null, uploadBps: null });
   });
 
+  it("shows the label as the user wrote it — ruTorrent stores it URL-encoded — and any other text unchanged", () => {
+    expect(["TV%20Serien", "Filme%2F4K", "100 %", "tv", ""].map(labelOf)).toEqual([
+      "TV Serien",
+      "Filme/4K",
+      "100 %",
+      "tv",
+      "",
+    ]);
+    const snap = (label: string): string | undefined =>
+      toSnapshot("v", [{ ...base, label }], { down: 0, up: 0, downMax: 0, upMax: 0 }, false, () => undefined).items[0]
+        .category;
+    expect(snap("TV%20Serien")).toBe("TV Serien");
+  });
+
   it("tells no time left without a rate or with nothing left", () => {
     const eta = (t: Partial<RtTorrent>): number | null =>
       toSnapshot("v", [{ ...base, ...t }], { down: 0, up: 0, downMax: 0, upMax: 0 }, false, () => undefined).items[0]
         .etaSeconds;
     expect(eta({ size: 1000, done: 500, down: 100 })).toBe(5);
-    expect(eta({ size: 1000, done: 500, down: 0, peers: 1 })).toBeNull();
+    expect(eta({ size: 1000, done: 500, down: 0 })).toBeNull();
     expect(eta({ size: null })).toBeNull();
   });
 });

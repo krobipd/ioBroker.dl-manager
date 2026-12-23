@@ -39,6 +39,16 @@ describe("Transmission status", () => {
     });
   });
 
+  it("calls a running torrent without a rate waiting at once — is_stalled comes only after the idle time", () => {
+    // torrent.cc 4.1.5: is_stalled needs queue_stalled_enabled and queue_stalled_minutes (30) without traffic
+    const t = { ...trTorrentFromRaw("4:0:left"), rate_download: 0, is_stalled: false };
+    expect(trStatus(t, () => undefined).status).toBe("waiting");
+    expect(trStatus({ ...t, rate_download: 1 }, () => undefined).status).toBe("downloading");
+    expect(trStatus({ ...t, rate_download: 1, metadata_percent_complete: 0.5 }, () => undefined).status).toBe(
+      "checking",
+    );
+  });
+
   it("converts legacy camelCase and kebab-case keys to snake_case, deep", () => {
     expect(
       snakeKeys({
@@ -72,15 +82,21 @@ describe("Transmission snapshot from the recorded answers", () => {
     it(`maps the running torrents of ${version}`, () => {
       const s = snap("running");
       const byName = Object.fromEntries(s.items.map(i => [i.name, i]));
+      // just started, no byte yet
       expect(byName["big.bin"]).toMatchObject({
-        status: "downloading",
+        status: "waiting",
+        speedBps: 0,
         key: "885bd0670addf14ec2c3014998ab3ef2f810fabf",
       });
+      const big = snap("transfer").items.find(i => i.name === "big.bin");
+      expect(big?.status).toBe("downloading");
+      expect(big?.speedBps).toBeGreaterThan(0);
       expect(byName["queued.bin"].status).toBe("queued");
       expect(byName["stopped.bin"]).toMatchObject({ status: "paused", etaSeconds: null });
       expect(byName["done.bin"]).toMatchObject({ status: "seeding", doneBytes: 2097152, sizeBytes: 2097152 });
       expect(byName["done.bin"].finishedMs).toBeGreaterThan(1e12);
-      expect(byName["nobody-seeds-this"]).toMatchObject({ status: "downloading", ratio: null });
+      // a magnet without its metadata prepares, as qBittorrent's metaDL and Tribler's METADATA
+      expect(byName["nobody-seeds-this"]).toMatchObject({ status: "checking", ratio: null, sizeBytes: null });
       expect(s.status).toMatchObject({ version, paused: false, speedLimitBps: 0, altSpeed: false });
       expect(s.status.freeSpaceBytes).toBeGreaterThan(0);
     });

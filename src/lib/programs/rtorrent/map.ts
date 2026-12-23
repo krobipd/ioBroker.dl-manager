@@ -1,7 +1,7 @@
 import { ProtocolError } from "../../core/errors";
 import { listIn } from "../../core/answer";
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
-import { statusFrom } from "../../core/status";
+import { loadingStatus, statusFrom, type Loading } from "../../core/status";
 import { epochMs, nonNegative, num, round2, sizeOf } from "../../core/units";
 
 /** The custom field the adapter marks a torrent with that it added stopped while it held the program paused. */
@@ -62,8 +62,7 @@ export interface RtTorrent {
   up: number | null;
   /** Ratio in thousandths (Sonarr RTorrent.cs: `Ratio / 1000.0`). */
   ratio: number | null;
-  /** Peers connected. */
-  peers: number;
+
   /** The program's message — a tracker answer or an error. */
   message: string;
   /** ruTorrent's label. */
@@ -106,7 +105,7 @@ export function torrentOf(row: unknown): RtTorrent {
     down: nonNegative(r[10]),
     up: nonNegative(r[11]),
     ratio: nonNegative(r[13]),
-    peers: flag(14),
+
     message: text(15),
     label: text(16),
     loaded: num(r[17]),
@@ -123,9 +122,10 @@ export function torrentOf(row: unknown): RtTorrent {
  */
 export const statusTable = [
   ["checking", "checking"],
-  ["hashing", "queued"],
+  ["hashing", "checking"],
   ["active:left", "downloading"],
   ["active:stalled", "waiting"],
+  ["active:metadata", "checking"],
   ["active:done", "seeding"],
   ["paused:left", "paused"],
   ["paused:done", "completed"],
@@ -138,6 +138,30 @@ export const statusTable = [
 ] as const satisfies readonly (readonly [string, Status])[];
 
 const STATUS = new Map<string, Status>(statusTable);
+const LOADING: Readonly<Record<Loading, string>> = {
+  downloading: "active:left",
+  waiting: "active:stalled",
+  checking: "active:metadata",
+};
+
+/**
+ * @param t a torrent
+ * @returns whether its metadata is there — rTorrent names a magnet without it `<HASH>.meta` and gives it 1 byte
+ *   (recording `metadata`)
+ */
+const hasMetadata = (t: RtTorrent): boolean => t.name !== `${t.hash}.meta`;
+
+/**
+ * @param label `d.custom1` — ruTorrent and Sonarr store it URL-encoded
+ * @returns the label as the user wrote it, unchanged where it is no encoded text
+ */
+export function labelOf(label: string): string {
+  try {
+    return decodeURIComponent(label);
+  } catch {
+    return label;
+  }
+}
 
 /** ruTorrent shows every message as the torrent's error except this one (js/rtorrent.js). */
 const NO_ERROR = "Tracker: [Tried all trackers.]";
@@ -165,7 +189,7 @@ export function rawStatus(t: RtTorrent): string {
     return `${where}:done`;
   }
   if (where === "active") {
-    return t.peers === 0 && !t.down ? "active:stalled" : "active:left";
+    return LOADING[loadingStatus(t.down, hasMetadata(t))];
   }
   const failed = (where === "stopped" || where === "closed") && t.message !== "" && !t.message.startsWith("Tracker: ");
   return `${where}:${failed ? "error" : "left"}`;
@@ -225,13 +249,14 @@ export function toSnapshot(
 ): ProgramSnapshot {
   const items: DownloadItem[] = torrents.map(t => {
     const status = mapRtStatus(rawStatus(t), debug);
+    const metadata = hasMetadata(t);
     const left = t.size !== null && t.done !== null ? t.size - t.done : null;
     return {
       key: t.hash,
       name: t.name || t.hash,
       status,
-      sizeBytes: t.size,
-      doneBytes: t.done,
+      sizeBytes: metadata ? t.size : null,
+      doneBytes: metadata ? t.done : null,
       speedBps: t.down,
       uploadBps: t.up,
       // not again: null while a torrent is checked — every recording has nothing uploaded then, the 0 is true
@@ -241,7 +266,7 @@ export function toSnapshot(
       addedMs: epochMs(t.loaded),
       // rTorrent keeps the finish time when a recheck finds chunks missing (recording `missing`)
       finishedMs: t.complete ? epochMs(t.finished) : null,
-      category: t.label,
+      category: labelOf(t.label),
       error: errorOf(t),
     };
   });

@@ -1,5 +1,5 @@
 import { RATIO_INFINITE, type DownloadItem, type ProgramSnapshot, type Status } from "../../core/model";
-import { statusFrom } from "../../core/status";
+import { loadingStatus, statusFrom } from "../../core/status";
 import { asRecord, asText, epochMs, nonNegative, num, round2, sizeOf } from "../../core/units";
 
 /**
@@ -78,7 +78,8 @@ export function rawStatus(d: TblDownload): string {
   if ((status === "STOPPED" || status === "QUEUED") && finished(d)) {
     return `${status}:done`;
   }
-  return status === "DOWNLOADING" && !num(d.speed_down) && !num(d.num_peers) ? "DOWNLOADING:idle" : status;
+  const stalled = status === "DOWNLOADING" && loadingStatus(nonNegative(d.speed_down)) === "waiting";
+  return stalled ? "DOWNLOADING:idle" : status;
 }
 
 /**
@@ -148,9 +149,8 @@ export function toSnapshot(
       name: typeof d.name === "string" && d.name ? d.name : d.infohash,
       status,
       sizeBytes: size,
-      // during a hash check the progress is the share checked, not the share there
-      doneBytes:
-        size !== null && progress !== null && asText(d.status) !== "HASHCHECKING" ? Math.round(size * progress) : null,
+      // during a hash check the progress is the share checked so far, as with every other program
+      doneBytes: size !== null && progress !== null ? Math.round(size * progress) : null,
       speedBps: speed,
       uploadBps: nonNegative(d.speed_up),
       ratio: ratio === -1 ? RATIO_INFINITE : ratio !== null && ratio >= 0 ? round2(ratio) : null,

@@ -140,11 +140,13 @@ describe("Vuze through Transmission's driver", () => {
   it("reads a loading and a queued torrent, and Vuze's overflowed infinity as no estimate", async () => {
     const at = async (
       state: string,
-    ): Promise<Map<string, { status: string; eta: number | null; speed: number | null }>> => {
+    ): Promise<Map<string, { status: string; eta: number | null; speed: number | null; size: number | null }>> => {
       const s = await vuzeServer(state);
       try {
         const snap = await new TrDriver(cfg(s.baseUrl), { ...timers, log }).poll();
-        return new Map(snap.items.map(i => [i.name, { status: i.status, eta: i.etaSeconds, speed: i.speedBps }]));
+        return new Map(
+          snap.items.map(i => [i.name, { status: i.status, eta: i.etaSeconds, speed: i.speedBps, size: i.sizeBytes }]),
+        );
       } finally {
         await s.close();
       }
@@ -155,7 +157,10 @@ describe("Vuze through Transmission's driver", () => {
     expect(loading.get("stopped.bin")?.status).toBe("paused");
     // gone.bin loads again without any source: eta 1827387392 = 10000 years overflowed in int (Constants.java 123)
     const resumed = await at("resumed");
-    expect(resumed.get("gone.bin")).toMatchObject({ status: "downloading", eta: null });
+    expect(resumed.get("gone.bin")).toMatchObject({ status: "waiting", eta: null });
+    // Vuze lists a magnet without its metadata with 16384 bytes of its own making
+    const magnet = (await at("running")).get("Magnet download for 'nobody-seeds-this'");
+    expect(magnet).toMatchObject({ status: "checking", size: null });
     expect(resumed.get("big.bin")?.status).toBe("seeding");
     expect((await at("checking")).get("check.bin")?.status).toBe("checking");
     expect((await at("all-stopped")).get("done.bin")?.status).toBe("completed");

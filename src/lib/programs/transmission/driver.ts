@@ -1,3 +1,4 @@
+import { errText } from "../../err-text";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError } from "../../core/errors";
 import { idIn, recordsIn } from "../../core/answer";
@@ -23,7 +24,7 @@ const FIELDS = [
   "added_date",
   "done_date",
   "labels",
-  "is_stalled",
+
   "metadata_percent_complete",
 ];
 
@@ -109,22 +110,18 @@ export class TrDriver implements ProgramDriver {
     const stoppable = (t: Record<string, unknown>): boolean =>
       this.type !== "vuze" || t.metadata_percent_complete !== 0;
     this.running = hashes.filter((_, i) => torrents[i].status !== 0 && stoppable(torrents[i]));
-    const paused = await this.pause.observe(new Set(this.running), new Set(hashes));
+    const paused = await this.pause.observe(
+      new Set(this.running),
+      new Set(hashes),
+      k => this.client.call("torrent_stop", { ids: [k] }),
+      (k, err) => this.deps.log.debug(`${this.type}: ${k} not paused — ${errText(err)}`),
+    );
     // Vuze: `version` is the plugin's, `az-version` Vuze's own (XMWebUIPlugin.java session-get)
     const raw = this.type === "vuze" ? session.az_version : session.version;
     const version = typeof raw === "string" ? raw.split(" ")[0] : "";
     const etaUnknown = this.type === "vuze" ? [VUZE_ETA_INFINITE] : [];
-    return toSnapshot(
-      version,
-      torrents,
-      session,
-      stats,
-      free,
-      paused,
-      m => this.deps.log.debug(m),
-      this.unit,
-      etaUnknown,
-    );
+    const debug = (m: string): void => this.deps.log.debug(m);
+    return this.pause.shown(toSnapshot(version, torrents, session, stats, free, paused, debug, this.unit, etaUnknown));
   }
 
   /** @param cmd the command */
@@ -132,10 +129,10 @@ export class TrDriver implements ProgramDriver {
     const kb = (bps: number): number => toKiB(bps, this.unit);
     switch (cmd.kind) {
       case "pause":
-        await this.client.call("torrent_stop", { ids: [cmd.key] });
+        await this.pause.pauseOne(cmd.key, k => this.client.call("torrent_stop", { ids: [k] }));
         return;
       case "resume":
-        await this.client.call("torrent_start", { ids: [cmd.key] });
+        await this.pause.resumeOne(cmd.key, k => this.client.call("torrent_start", { ids: [k] }));
         return;
       case "remove":
         // delete_local_data deletes the torrent's data, finished or not (RPC spec `torrent-remove`; Vuze: xmwebui

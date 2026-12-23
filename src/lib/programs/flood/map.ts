@@ -1,7 +1,7 @@
 import { recordIn } from "../../core/answer";
 import { ProtocolError } from "../../core/errors";
 import { RATIO_INFINITE, type DownloadItem, type ProgramSnapshot, type Status } from "../../core/model";
-import { statusFrom } from "../../core/status";
+import { loadingStatus, statusFrom, type Loading } from "../../core/status";
 import { asText, epochMs, eta, fromKiB, nonNegative, num, round2, sizeOf } from "../../core/units";
 import { UNLIMITED_BPS } from "../rtorrent/map";
 
@@ -16,7 +16,8 @@ export interface FloodTorrent {
   name?: unknown;
   /**
    * Flags the backend's gateway composes (shared/constants/torrentStatusMap.ts): downloading, seeding, checking,
-   * stopped, moving, and beside them complete, active/inactive, error, warning — which come together differs per backend
+   * stopped, moving, and beside them complete, active/inactive, error, warning, queued (4.17) — which come together
+   * differs per backend
    * (server/services/<backend>/util/torrentPropertiesUtil.ts).
    */
   status?: unknown;
@@ -45,14 +46,16 @@ export interface FloodTorrent {
   dateAdded?: unknown;
   /** Seconds since 1970, as `dateAdded`. */
   dateFinished?: unknown;
+  /** qBittorrent's category from 4.17 on, "" behind every other backend. */
+  category?: unknown;
   /** The backend's labels (rTorrent `d.custom1`, qBittorrent tags, Transmission labels; always [] for Deluge). */
   tags?: unknown;
 }
 
 /**
  * Raw key from the flags, in a fixed order because several come together: a check, a move, an error that stopped the
- * torrent, stopped (`:done` with every byte), seeding, downloading (`:inactive` without a rate — queued or stalled, the
- * backends do not tell which).
+ * torrent, stopped (`:done` with every byte), seeding, downloading (`:inactive` without a rate, `:metadata` a magnet
+ * without it). The rate decides, not the flag `inactive`: rTorrent's gateway sets that only without an upload too.
  */
 export const statusTable = [
   ["checking", "checking"],
@@ -63,9 +66,16 @@ export const statusTable = [
   ["seeding", "seeding"],
   ["downloading", "downloading"],
   ["downloading:inactive", "waiting"],
+  ["downloading:metadata", "checking"],
+  ["downloading:queued", "queued"],
 ] as const satisfies readonly (readonly [string, Status])[];
 
 const STATUS = new Map<string, Status>(statusTable);
+const LOADING: Readonly<Record<Loading, string>> = {
+  downloading: "downloading",
+  waiting: "downloading:inactive",
+  checking: "downloading:metadata",
+};
 
 /** Deluge's message on a torrent without a problem (recorded on every healthy torrent). */
 const DELUGE_OK = "OK";
@@ -90,6 +100,15 @@ export function flagsOf(t: FloodTorrent): ReadonlySet<string> {
  */
 export function isDone(t: FloodTorrent): boolean {
   return (num(t.percentComplete) ?? 0) >= 100;
+}
+
+/**
+ * @param t one torrent
+ * @returns whether its metadata is there — a magnet without it has 0 bytes (Transmission, Deluge), -1 (qBittorrent) or
+ *   rTorrent's 1 byte under the name `<HASH>.meta` (recordings `added-stopped`)
+ */
+function hasMetadata(t: FloodTorrent): boolean {
+  return (num(t.sizeBytes) ?? 1) > 0 && asText(t.name) !== `${asText(t.hash)}.meta`;
 }
 
 /**
@@ -121,7 +140,9 @@ export function rawStatus(t: FloodTorrent): string {
   if (f.has("checking")) {
     return "checking";
   }
-  if (f.has("moving")) {
+  // Deluge's gateway knows no `Moving` and calls it an error, beside Deluge's message `OK`
+  const delugeMoves = f.has("error") && asText(t.message) === DELUGE_OK && !f.has("downloading") && !f.has("seeding");
+  if (f.has("moving") || delugeMoves) {
     return "moving";
   }
   if (stoppedByError(t)) {
@@ -134,7 +155,10 @@ export function rawStatus(t: FloodTorrent): string {
     return "seeding";
   }
   if (f.has("downloading")) {
-    return f.has("inactive") ? "downloading:inactive" : "downloading";
+    if (f.has("queued")) {
+      return "downloading:queued";
+    }
+    return LOADING[loadingStatus(nonNegative(t.downRate), hasMetadata(t))];
   }
   return [...f].join(",");
 }
@@ -227,11 +251,13 @@ export function limitBps(value: unknown, kib: boolean): number | null {
 
 /**
  * @param t one torrent
- * @returns the error text: the message of a torrent the error flag marks, never Deluge's `OK` or ruTorrent's hidden one
+ * @returns the error text: the message of a torrent the flag error marks (a tracker's answer from 4.17 on: warning),
+ *   never Deluge's `OK` or ruTorrent's hidden one
  */
 function errorOf(t: FloodTorrent): string {
   const message = asText(t.message);
-  return flagsOf(t).has("error") && message !== DELUGE_OK && message !== NO_ERROR ? message : "";
+  const f = flagsOf(t);
+  return (f.has("error") || f.has("warning")) && message !== DELUGE_OK && message !== NO_ERROR ? message : "";
 }
 
 /**
@@ -254,10 +280,11 @@ export function toSnapshot(
 ): ProgramSnapshot {
   const items: DownloadItem[] = [];
   for (const [key, t] of torrents) {
-    const status = mapFloodStatus(rawStatus(t), debug);
+    const raw = rawStatus(t);
+    const status = mapFloodStatus(raw, debug);
     // only a torrent that loads has a rate: a stopped or finished one keeps its last (Transmission 950272 B/s stopped,
     // qBittorrent 1085357 B/s seeding — recordings `all-stopped`, `finished`)
-    const loads = status === "downloading" || status === "waiting";
+    const loads = raw.startsWith(LOADING.downloading);
     // not again: null for a loading torrent without a rate — none of the recorded Flood entries lacks it
     const speed = loads ? (nonNegative(t.downRate) ?? 0) : 0;
     // Flood passes the backend's ratio on: Deluge's and qBittorrent's -1 is ∞ there (their own drivers say so too);
@@ -268,7 +295,7 @@ export function toSnapshot(
       key,
       name: typeof t.name === "string" && t.name ? t.name : key,
       status,
-      sizeBytes: sizeOf(t.selectedSizeBytes) ?? sizeOf(t.sizeBytes),
+      sizeBytes: hasMetadata(t) ? (sizeOf(t.selectedSizeBytes) ?? sizeOf(t.sizeBytes)) : null,
       doneBytes: nonNegative(t.bytesDone),
       speedBps: speed,
       uploadBps: loads || status === "seeding" ? (nonNegative(t.upRate) ?? 0) : 0,
@@ -276,7 +303,7 @@ export function toSnapshot(
       etaSeconds: status === "downloading" && speed ? eta(t.eta, []) : null,
       addedMs: epochMs(t.dateAdded),
       finishedMs: epochMs(t.dateFinished),
-      category: tags.join(","),
+      category: asText(t.category) || tags.join(", "),
       error: errorOf(t),
     });
   }

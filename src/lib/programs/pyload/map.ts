@@ -1,5 +1,6 @@
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
 import { idIn, recordsIn } from "../../core/answer";
+import { heldStatus } from "../../core/status";
 import { asRecord, asRecords, doneOf, fromKiB, nonNegative, num, sizeOf } from "../../core/units";
 
 /** A file of a pyLoad package (`get_queue_data` → `links`). */
@@ -81,6 +82,10 @@ export function packageStatus(
   if (codes.length > 0 && codes.every(c => c === 0 || c === 4)) {
     return { status: "completed", error: "" };
   }
+  // a file that waits for its hoster still goes on, whatever failed beside it — as a running link in JDownloader
+  if (has(5)) {
+    return { status: "waiting", error: "" };
+  }
   const failed = files.find(f => [8, 1].includes(num(f.status) ?? -1));
   if (failed) {
     return { status: "failed", error: errorText(num(failed.status) ?? 8, failed.error) };
@@ -88,7 +93,7 @@ export function packageStatus(
   if (has(9)) {
     return { status: "paused", error: "" };
   }
-  if (has(5, 6)) {
+  if (has(6)) {
     return { status: "waiting", error: "" };
   }
   return { status: "queued", error: "" };
@@ -128,6 +133,8 @@ export function toSnapshot(
   limit: { on: boolean; kib: number } | null,
   debug: (msg: string) => void,
 ): ProgramSnapshot {
+  const s = asRecord(server);
+  const paused = s.pause === true;
   const running = new Map<number, Record<string, unknown>>();
   for (const d of recordsIn(active, "pyLoad's status_downloads")) {
     const fid = num(d.fid);
@@ -139,7 +146,10 @@ export function toSnapshot(
   for (const p of recordsIn(queue, "pyLoad's get_queue_data")) {
     const pid = idIn(p, "pid", "pyLoad's get_queue_data", "number");
     const files = asRecords(p.links) as PyFile[];
-    const { status, error } = packageStatus(files, debug);
+    const { status: found, error } = packageStatus(files, debug);
+    // a paused server starts nothing new, what runs it lets finish
+    const runs = files.some(f => running.has(num(f.fid) ?? -1));
+    const status = paused && !runs ? heldStatus(found) : found;
     let size = 0;
     let done = 0;
     let speed = 0;
@@ -153,7 +163,8 @@ export function toSnapshot(
         speed += nonNegative(run.speed) ?? 0;
         const e = nonNegative(run.eta);
         eta = e !== null ? Math.max(eta ?? 0, e) : eta;
-      } else if (num(f.status) === 0 || num(f.status) === 4) {
+      } else if ([0, 4, 13].includes(num(f.status) ?? -1)) {
+        // 13 processing: the file is there, pyLoad works on it
         done += s;
       }
     }
@@ -168,11 +179,10 @@ export function toSnapshot(
       error,
     });
   }
-  const s = asRecord(server);
   return {
     status: {
       version,
-      paused: s.pause === true,
+      paused,
       downloadBps: nonNegative(s.speed),
       ...(limit ? { speedLimitBps: limit.on ? fromKiB(limit.kib) : 0 } : {}),
       freeSpaceBytes: nonNegative(free),

@@ -108,6 +108,16 @@ describe("qBittorrent snapshot from the recorded answers", () => {
       expect(s.status.freeSpaceBytes).toBeGreaterThan(0);
     });
 
+    it(`calls a forced torrent without a rate waiting, as qBittorrent calls every other one, in ${version}`, () => {
+      const m = new MaindataState();
+      m.apply(maindata(version, "running"));
+      const of = (dlspeed: number): string => {
+        m.torrents.f = { name: "forced", state: "forcedDL", dlspeed };
+        return toSnapshot(`v${version}`, m, false, () => undefined).items.find(i => i.name === "forced")?.status ?? "";
+      };
+      expect([of(0), of(5)]).toEqual(["waiting", "downloading"]);
+    });
+
     it(`maps checking, metadata, failed and completed of ${version}`, () => {
       const states = (state: string): string[] => {
         const m = new MaindataState();
@@ -154,6 +164,36 @@ describe("qBittorrent snapshot from the recorded answers", () => {
     });
     expect(by.b).toMatchObject({ status: "failed", error: "" });
     expect(s.status.altSpeed).toBe(false);
+  });
+
+  it("shows every torrent held by the session pause of 5.3 as stopped, though its own state goes on", () => {
+    const states = {
+      downloading: "paused",
+      forcedDL: "paused",
+      stalledDL: "paused",
+      queuedDL: "paused",
+      metaDL: "paused",
+      checkingDL: "paused",
+      stoppedDL: "paused",
+      uploading: "completed",
+      stalledUP: "completed",
+      checkingUP: "completed",
+      checkingResumeData: "checking",
+      moving: "postprocessing",
+      error: "failed",
+      missingFiles: "failed",
+    };
+    const statuses = (version: string, server_state: unknown): Record<string, string> => {
+      const m = new MaindataState();
+      const torrents = Object.fromEntries(Object.keys(states).map(state => [state, { state, dlspeed: 1 }]));
+      m.apply({ full_update: true, torrents, server_state });
+      return Object.fromEntries(toSnapshot(version, m, true, () => undefined).items.map(i => [i.key, i.status]));
+    };
+    expect(statuses("v5.3.0", { session_state: true })).toEqual(states);
+    const running = { downloading: "downloading", uploading: "seeding", checkingUP: "checking" };
+    expect(statuses("v5.3.0", { session_state: false })).toMatchObject(running);
+    // before 5.3 the adapter stops the torrents themselves — their own state tells it
+    expect(statuses("v5.2.3", { session_state: true })).toMatchObject(running);
   });
 
   it("does not count failed or paused (4.x) torrents as running", () => {

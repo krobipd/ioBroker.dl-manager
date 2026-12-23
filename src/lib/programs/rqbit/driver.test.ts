@@ -1,5 +1,3 @@
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { runDriverContract } from "../../../../test/helpers/contract";
 import { startFixtureServer, type FixtureAnswer, type RecordedCall } from "../../../../test/helpers/fixture-server";
 import { firstUrl } from "../../../../test/helpers/first-url";
@@ -276,6 +274,14 @@ describe("rqbit driver details", () => {
       await d.poll();
       await d.command({ kind: "pauseAll" });
       await d.command({ kind: "add", url: "magnet:?xt=urn:btih:new" });
+      state.torrents = [
+        t("a".repeat(40), "paused"),
+        t("b".repeat(40), "paused"),
+        t("c".repeat(40), "error"),
+        t("d".repeat(40), "paused"),
+        t("n".repeat(40), "live"),
+      ];
+      await d.poll();
       expect(await store.load()).toEqual({ paused: true, keys: ["a".repeat(40), "d".repeat(40), "n".repeat(40)] });
       await d.command({ kind: "resumeAll" });
       expect(posts(s)).toEqual([
@@ -441,7 +447,7 @@ describe("rqbit driver details", () => {
     }
   });
 
-  it("fails the add when its pause does not reach rqbit, and holds the torrent on the next poll (K4)", async () => {
+  it("holds a link added during the pause on the poll after one whose pause did not reach rqbit (K4)", async () => {
     const a = "a".repeat(40);
     const n = "n".repeat(40);
     const state: RqState = { torrents: [t(a, "live")] };
@@ -451,62 +457,15 @@ describe("rqbit driver details", () => {
       const d = new RqDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
       await d.poll();
       await d.command({ kind: "pauseAll" });
+      await d.command({ kind: "add", url: "magnet:?xt=urn:btih:new" });
       state.answers = { [`POST /torrents/${n}/pause`]: { status: 503, body: "" } };
       state.torrents = [t(a, "paused"), t(n, "live")];
-      await expect(d.command({ kind: "add", url: "magnet:?xt=urn:btih:new" })).rejects.toThrow(UnreachableError);
+      await expect(d.poll()).rejects.toThrow(UnreachableError);
       state.answers = {};
       await d.poll();
       expect(await store.load()).toEqual({ paused: true, keys: [a, n] });
     } finally {
       await s.close();
-    }
-  });
-
-  it("pauses and holds a torrent whose add answered after the program was paused meanwhile", async () => {
-    let release = (): void => undefined;
-    const answered = new Promise<void>(resolve => (release = resolve));
-    const seen: string[] = [];
-    const server = createServer((req, res) => {
-      req.resume();
-      req.on("end", () => {
-        const path = (req.url ?? "/").split("?")[0];
-        seen.push(`${req.method} ${path}`);
-        const send = (v: unknown): void => {
-          res.setHeader("content-type", "application/json");
-          res.end(JSON.stringify(v));
-        };
-        const answers: Record<string, unknown> = {
-          "GET /": { version: "9.1.0" },
-          "GET /torrents": { torrents: [t("a".repeat(40), "live")] },
-          "GET /stats": { download_speed: { mbps: 0 }, upload_speed: { mbps: 0 } },
-          "GET /torrents/limits": { download_bps: null, upload_bps: null },
-        };
-        if (`${req.method} ${path}` === "POST /torrents") {
-          // rqbit answers an add once it has the metadata — here only after the pause below
-          void answered.then(() => send({ details: { info_hash: "n".repeat(40) } }));
-          return;
-        }
-        send(answers[`${req.method} ${path}`] ?? {});
-      });
-    });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const store = memoryPauseStore();
-    try {
-      const d = new RqDriver(cfg(`http://127.0.0.1:${(server.address() as AddressInfo).port}`), {
-        ...timers,
-        log,
-        pauseStore: store,
-      });
-      await d.poll();
-      const adding = d.command({ kind: "add", url: "magnet:?xt=urn:btih:slow" });
-      await d.command({ kind: "pauseAll" });
-      release();
-      await adding;
-      expect(seen).toContain(`POST /torrents/${"n".repeat(40)}/pause`);
-      expect(await store.load()).toEqual({ paused: true, keys: ["a".repeat(40), "n".repeat(40)] });
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
 

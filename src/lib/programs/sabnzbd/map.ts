@@ -1,5 +1,5 @@
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
-import { statusFrom } from "../../core/status";
+import { heldStatus, statusFrom } from "../../core/status";
 import { asRecord, asRecords, asText, doneOf, epochMs, num } from "../../core/units";
 
 const MiB = 1024 * 1024;
@@ -50,24 +50,53 @@ const category = (v: unknown): string => {
 };
 
 /**
+ * SABnzbd's `paused` is true for the user's pause and for its own while it post-processes, and only the slots tell
+ * them apart (api.py `build_queue`, SABnzbd 4.5.5 and 5.2.0): under the user's pause a waiting job is `Queued`, under
+ * its own it stays `Downloading` or `Propagating`. A job with priority Force loads under both and is no sign.
+ *
+ * @param queue `mode=queue` → `queue`
+ * @param history the history entries — `loaded` marks the job SABnzbd post-processes
+ * @param before the answer of the last poll or the adapter's own last command, undefined before both
+ * @returns whether the user paused SABnzbd
+ */
+export function userPause(
+  queue: Record<string, unknown>,
+  history: readonly unknown[],
+  before: boolean | undefined,
+): boolean {
+  if (queue.paused !== true) {
+    return false;
+  }
+  const waiting = asRecords(queue.slots)
+    .filter(s => s.priority !== "Force")
+    .map(s => asText(s.status));
+  if (waiting.includes("Queued")) {
+    return true;
+  }
+  if (waiting.includes("Downloading") || waiting.includes("Propagating")) {
+    return false;
+  }
+  return history.some(h => asRecord(h).loaded === true) ? (before ?? true) : true;
+}
+
+/**
  * One poll into the common model: queue slots, then history entries (an id in both is a job that moved on — the
  * history entry wins).
  *
  * @param queue `mode=queue` → `queue`
  * @param history `mode=history` → `history.slots` (the last full list when SABnzbd reported no change)
  * @param debug debug log
- * @param ppPause `mode=status` → `pp_pause_event`: SABnzbd holds the queue itself for post-processing
+ * @param paused the user paused SABnzbd (`userPause`)
  * @returns the snapshot
  */
 export function toSnapshot(
   queue: Record<string, unknown>,
   history: readonly unknown[],
   debug: (msg: string) => void,
-  ppPause = false,
+  paused = queue.paused === true,
 ): ProgramSnapshot {
-  // SABnzbd pauses itself while post-processing when the user switched that on — not a pause of the user's
-  const held = queue.paused === true;
-  const paused = held && !ppPause;
+  // the header is paused without the user: SABnzbd holds the queue itself while it post-processes
+  const ownHold = queue.paused === true && !paused;
   const byKey = new Map<string, DownloadItem>();
   let firstDownloading = true;
   for (const s of asRecords(queue.slots)) {
@@ -77,11 +106,11 @@ export function toSnapshot(
     }
     const rawStatus = asText(s.status);
     let status = mapSabStatus(`q:${rawStatus}`, debug);
-    if (held) {
-      status = paused ? "paused" : "queued";
+    if (paused && !(s.priority === "Force" && status === "downloading")) {
+      status = heldStatus(status);
     } else if (status === "downloading") {
-      // SABnzbd calls every running slot "Downloading" — it works on the first one
-      status = firstDownloading ? "downloading" : "queued";
+      // SABnzbd calls every running slot "Downloading" — it works on the first one, and on none while it holds itself
+      status = firstDownloading && !ownHold ? "downloading" : "queued";
       firstDownloading = false;
     }
     const size = scaled(s.mb, MiB);

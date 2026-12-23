@@ -34,6 +34,16 @@ describe("Hadouken rows", () => {
     expect(rawStatus(torrentOf(row(0, 400)))).toBe("");
   });
 
+  it("tells a started torrent that loads from one without a rate and a magnet without its metadata", () => {
+    const item = (more: Record<number, unknown>): ReturnType<typeof toSnapshot>["items"][number] =>
+      toSnapshot("5.2.0", [torrentOf(row(STARTED, 400, more))], {}, false, () => undefined).items[0];
+    expect(item({ 9: 100 }).status).toBe("downloading");
+    expect(item({ 8: 70, 9: 0 })).toMatchObject({ status: "waiting", speedBps: 0, uploadBps: 70 });
+    // a magnet lists -1 bytes until its metadata is there (recording `running`)
+    expect(item({ 3: -1, 9: 0 }).status).toBe("checking");
+    expect(item({ 3: -1, 9: 100 }).status).toBe("checking");
+  });
+
   it("halts what is started or queued and not paused", () => {
     expect([STARTED, QUEUED, STARTED | PAUSED, QUEUED | PAUSED, PAUSED, 0].map(runs)).toEqual([
       true,

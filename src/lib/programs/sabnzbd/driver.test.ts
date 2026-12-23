@@ -320,20 +320,31 @@ describe("SABnzbd removal with or without the files (core decisions D-04 and D-1
   });
 });
 
-describe("SABnzbd pause for post-processing, from the program (final review M5)", () => {
-  it("reads pp_pause_event and keeps the pause switch off", async () => {
+describe("SABnzbd pause of the user and its own for post-processing, from the program", () => {
+  it("remembers which one holds the queue while the last job is post-processed, and what the adapter sent", async () => {
+    let slots: unknown[] = [{ nzo_id: "q", status: "Downloading", priority: "Normal" }];
     const s = await startFixtureServer(call => {
-      const q = new URLSearchParams(call.query);
-      if (q.get("mode") === "queue") {
-        return { body: { queue: { paused: true, slots: [] } } };
+      const mode = new URLSearchParams(call.query).get("mode");
+      if (mode === "queue") {
+        return { body: { queue: { paused: true, slots } } };
       }
-      if (q.get("mode") === "status") {
-        return { body: { status: { pp_pause_event: true } } };
+      if (mode === "history") {
+        return { body: { history: { slots: [{ nzo_id: "h", status: "Extracting", loaded: true }] } } };
       }
-      return { body: { history: false } };
+      return { body: { status: true } };
     });
     try {
-      expect((await new SabDriver(cfg(s.baseUrl), { ...timers, log }).poll()).status.paused).toBe(false);
+      const d = new SabDriver(cfg(s.baseUrl), { ...timers, log });
+      const paused = async (): Promise<boolean> => (await d.poll()).status.paused;
+      expect(await paused()).toBe(false);
+      slots = [];
+      expect(await paused()).toBe(false);
+      await d.command({ kind: "pauseAll" });
+      expect(await paused()).toBe(true);
+      await d.command({ kind: "resumeAll" });
+      expect(await paused()).toBe(false);
+      // the schedule's pp_pause_event is no sign and is not asked for
+      expect(s.calls.filter(c => c.query.includes("mode=status"))).toEqual([]);
     } finally {
       await s.close();
     }

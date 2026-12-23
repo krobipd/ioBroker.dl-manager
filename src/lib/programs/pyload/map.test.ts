@@ -47,6 +47,10 @@ describe("pyLoad status of a package", () => {
     // decrypting resolves the links before the download — the package waits, nothing is post-processed (review B17)
     expect(packageStatus([f(0), f(10)], () => undefined).status).toBe("queued");
     expect(packageStatus([f(10), f(13)], () => undefined).status).toBe("postprocessing");
+    // a file that waits for its hoster goes on, whatever failed beside it; one pyLoad tries again later does not
+    expect(packageStatus([f(8), f(5)], () => undefined).status).toBe("waiting");
+    expect(packageStatus([f(8), f(6)], () => undefined).status).toBe("failed");
+    expect(packageStatus([f(9), f(6)], () => undefined).status).toBe("paused");
   });
 });
 
@@ -66,6 +70,25 @@ describe("pyLoad snapshot from the recorded answers (0.5.0b3.dev101)", () => {
     expect(snap("aborted").items.find(i => i.name === "big")?.status).toBe("paused");
     expect(snap("paused-global").status.paused).toBe(true);
     expect(snap("finished").items.every(i => i.status === "completed" || i.name === "missing")).toBe(true);
+  });
+
+  it("shows what waits on the paused server paused, and what still runs as it runs", () => {
+    const file = (fid: number, status: number): unknown => ({ pid: fid, name: `p${fid}`, links: [{ fid, status }] });
+    const statuses = (pause: boolean): string[] =>
+      toSnapshot(
+        "0.5.0",
+        { pause },
+        [file(1, 3), file(2, 5), file(3, 12), file(4, 0), file(5, 8), file(6, 5)],
+        [
+          { fid: 3, bleft: 1 },
+          { fid: 6, bleft: 1 },
+        ],
+        0,
+        null,
+        () => undefined,
+      ).items.map(i => i.status);
+    expect(statuses(true)).toEqual(["paused", "paused", "downloading", "completed", "failed", "waiting"]);
+    expect(statuses(false)).toEqual(["queued", "waiting", "downloading", "completed", "failed", "waiting"]);
   });
 
   it("takes the limit in KiB/s when it is on", () => {
@@ -119,6 +142,15 @@ describe("pyLoad package rules", () => {
     expect(snap.items[0]).toMatchObject({ sizeBytes: 250, doneBytes: 100, etaSeconds: 5 });
     expect(snap.items[1]).toMatchObject({ sizeBytes: null, etaSeconds: null });
     expect(snap.status).toMatchObject({ paused: false, downloadBps: null });
+  });
+
+  it("counts a file pyLoad works on after its download as loaded", () => {
+    const links = [
+      { fid: 1, status: 13, size: 100 },
+      { fid: 2, status: 3, size: 300 },
+    ];
+    const snap = toSnapshot("0.5.0", {}, [{ pid: 1, name: "p", links }], [], 0, null, () => undefined);
+    expect(snap.items[0]).toMatchObject({ status: "postprocessing", sizeBytes: 400, doneBytes: 100 });
   });
 
   it("refuses a queue with a package without its id instead of losing that download (fleet C26b)", () => {

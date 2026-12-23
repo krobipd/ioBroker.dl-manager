@@ -40,6 +40,19 @@ describe("Freebox map", () => {
     expect(rows("list-checking").map(taskOf).filter(isRunning)).toHaveLength(8);
   });
 
+  it("tells a task that loads from one without a rate and a torrent without its metadata", () => {
+    const loading = states()[9];
+    const item = (over: Record<string, unknown>): ReturnType<typeof toSnapshot>["items"][number] =>
+      toSnapshot("16.0", [taskOf({ ...loading, ...over })], limits, false, quiet).items[0];
+    expect(item({ rx_rate: 1000 }).status).toBe("downloading");
+    expect(item({ rx_rate: 0, eta: 0 })).toMatchObject({ status: "waiting", etaSeconds: null });
+    expect(item({ rx_rate: 0, size: 0, type: "bt" }).status).toBe("checking");
+    expect(item({ rx_rate: 1000, size: 0, type: "http" }).status).toBe("downloading");
+    // the pause halts it whatever it shows
+    expect(isRunning(taskOf({ ...loading, rx_rate: 0 }))).toBe(true);
+    expect(isRunning(taskOf({ ...loading, rx_rate: 0, size: 0, type: "bt" }))).toBe(true);
+  });
+
   it("keeps the share loaded within the size, and reads an unknown size as unknown", () => {
     const [loading] = rows("list-checking");
     const [over, unknownSize] = toSnapshot(
@@ -55,22 +68,29 @@ describe("Freebox map", () => {
     expect(toSnapshot("16.0", [taskOf(loading)], limits, false, quiet).items[0].doneBytes).toBe(36_820_000);
   });
 
-  it("reads what a torrent loaded while its data is checked from rx_bytes — rx_pct is then the check's progress", () => {
-    // a running Freebox: 420 stopped at rx_pct 454, checked at 1040; rx_bytes 249460000 in both lists
+  it("shows the share checked so far as loaded while a torrent's data is checked, as every other program", () => {
+    // a running Freebox: 420 stopped at rx_pct 454, checked at 1040 of 10000
     const stopped = taskOf(rows("list-stopped")[3]);
     const checked = taskOf(rows("list-checking")[3]);
     const [before, during] = toSnapshot("16.0", [stopped, checked], limits, false, quiet).items;
     expect([before.status, during.status]).toEqual(["paused", "checking"]);
-    expect(during.doneBytes).toBe(249_460_000);
-    expect(Math.abs((before.doneBytes ?? 0) - 249_460_000) / 249_460_000).toBeLessThan(0.02);
-    const [over, unknown] = toSnapshot(
-      "16.0",
-      [taskOf({ ...checked.row, rx_bytes: 9e12 }), taskOf({ ...checked.row, id: 902, rx_bytes: null })],
-      limits,
-      false,
-      quiet,
-    ).items;
-    expect([over.doneBytes, unknown.doneBytes]).toEqual([5_400_000_000, null]);
+    expect([before.doneBytes, during.doneBytes]).toEqual([245_160_000, 561_600_000]);
+  });
+
+  it("calls a stopped task with every byte completed, and shows no rate for one that does not run", () => {
+    const stopped = { ...rows("list-stopped")[3], rx_rate: 700, tx_rate: 70 };
+    const item = toSnapshot("16.0", [taskOf({ ...stopped, rx_pct: 10_000 })], limits, false, quiet).items[0];
+    expect(item).toMatchObject({ status: "completed", speedBps: 0, uploadBps: 0 });
+    expect(toSnapshot("16.0", [taskOf({ ...stopped, rx_pct: 9_999 })], limits, false, quiet).items[0].status).toBe(
+      "paused",
+    );
+  });
+
+  it("gives a torrent its ratio from what it gave back over what it has, not over its size", () => {
+    const [row] = rows("list-stopped");
+    const half = { ...row, type: "bt", size: 1000, rx_pct: 5000, tx_bytes: 250 };
+    const items = toSnapshot("16.0", [taskOf(half), taskOf({ ...half, type: "http" })], limits, false, quiet).items;
+    expect(items.map(i => i.ratio)).toEqual([0.5, null]);
   });
 
   it("gives no time left at a rate of 0 and the Freebox's own for a slow one (a running Freebox: 1103101952 s at 2 B/s)", () => {

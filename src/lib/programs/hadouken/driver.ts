@@ -1,3 +1,4 @@
+import { errText } from "../../err-text";
 import { listIn, recordIn } from "../../core/answer";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError } from "../../core/errors";
@@ -64,8 +65,13 @@ export class HkDriver implements ProgramDriver {
       const torrents = await this.list();
       const settings = recordIn(await this.client.call("webui.getSettings"), "Hadouken's settings").settings;
       const running = new Set(torrents.filter(isRunning).map(t => t.hash));
-      const paused = await this.pause.observe(running, new Set(this.statuses.keys()));
-      return toSnapshot(this.version, torrents, settings, paused, this.debug);
+      const paused = await this.pause.observe(
+        running,
+        new Set(this.statuses.keys()),
+        k => this.halt([k], false),
+        (k, err) => this.debug(`hadouken: ${k} not paused — ${errText(err)}`),
+      );
+      return this.pause.shown(toSnapshot(this.version, torrents, settings, paused, this.debug));
     } catch (err: unknown) {
       this.version = null;
       throw err;
@@ -76,10 +82,10 @@ export class HkDriver implements ProgramDriver {
   public async command(cmd: Command): Promise<void> {
     switch (cmd.kind) {
       case "pause":
-        await this.halt([cmd.key], true);
+        await this.pause.pauseOne(cmd.key, k => this.halt([k], true));
         return;
       case "resume":
-        await this.wake([cmd.key]);
+        await this.pause.resumeOne(cmd.key, k => this.wake([k]));
         return;
       case "remove":
         // remove takes the torrent out of the list and leaves its files; removedata deletes them (Sonarr HadoukenProxy.cs)

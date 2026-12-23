@@ -57,14 +57,13 @@ describe("Tribler status", () => {
     expect(lines.join()).toContain("FROZEN");
   });
 
-  it("tells a stopped or queued download that has every byte, and a download without rate and peer", () => {
+  it("tells a stopped or queued download that has every byte, and a download without a rate", () => {
     expect(rawStatus({ status: "STOPPED", progress: 1 })).toBe("STOPPED:done");
     expect(rawStatus({ status: "STOPPED", progress: 0.5 })).toBe("STOPPED");
     expect(rawStatus({ status: "QUEUED", progress: 1 })).toBe("QUEUED:done");
-    expect(rawStatus({ status: "DOWNLOADING", progress: 0.1, speed_down: 0, num_peers: 0 })).toBe("DOWNLOADING:idle");
+    expect(rawStatus({ status: "DOWNLOADING", progress: 0.1, speed_down: 0, num_peers: 2 })).toBe("DOWNLOADING:idle");
     // a web seed brings bytes without a peer
     expect(rawStatus({ status: "DOWNLOADING", progress: 0.1, speed_down: 42934, num_peers: 0 })).toBe("DOWNLOADING");
-    expect(rawStatus({ status: "DOWNLOADING", progress: 0.1, speed_down: 0, num_peers: 2 })).toBe("DOWNLOADING");
     expect(rawStatus({ status: "SEEDING", progress: 1 })).toBe("SEEDING");
     // a status that is no text keeps its value, so the debug line of the unknown status names it
     expect(rawStatus({ status: 3, progress: 0.5 })).toBe("3");
@@ -144,10 +143,13 @@ describe("Tribler snapshot from the recorded answers", () => {
     expect(ro.error).toMatch(/\/ro\/ro\.bin$/);
   });
 
-  it("maps the hash check without a done value — its progress is the share checked (8.4.2)", () => {
+  it("shows the share checked so far as loaded during the hash check, as every other program (8.4.2)", () => {
     const s = byName("8.4.2", "checking");
-    expect(s["check.bin"]).toMatchObject({ status: "checking", doneBytes: null, sizeBytes: 1073741824 });
-    expect(s["done.bin"]).toMatchObject({ status: "checking", doneBytes: null });
+    const share = (name: string): number => Number(raw("8.4.2", "checking")[name].progress);
+    for (const name of ["check.bin", "done.bin"]) {
+      const { status, sizeBytes, doneBytes } = s[name];
+      expect([name, status, doneBytes]).toEqual([name, "checking", Math.round(Number(sizeBytes) * share(name))]);
+    }
   });
 
   it("maps what the emulated pause stopped: unfinished paused, finished completed (8.4.2)", () => {

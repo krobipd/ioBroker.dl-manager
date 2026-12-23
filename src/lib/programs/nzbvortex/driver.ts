@@ -37,13 +37,6 @@ export class NvDriver implements ProgramDriver {
   private version: string | null = null;
   /** The entries of the last queue, by id. */
   private entries = new Map<string, NvEntry>();
-  /** Every id of the last queue, to tell an entry added meanwhile. */
-  private listed: ReadonlySet<string> | null = null;
-  /**
-   * Links added while the pause holds, by the `add_uuid` NZBVortex named for each — null for an NZBVortex before API
-   * level 2.3, which names none: the next new running entries are theirs.
-   */
-  private adding: (string | null)[] = [];
 
   /**
    * @param cfg the settings row
@@ -61,11 +54,13 @@ export class NvDriver implements ProgramDriver {
       this.version ??= versionOf(await this.client.get("app/appversion"));
       const entries = await this.list();
       const limit = limitOf(await this.client.get("speedlimit"));
-      // the ids move on only after the holds: a hold that did not reach NZBVortex finds its entry new again next time
-      await this.holdAdded(entries, this.listed);
-      this.listed = new Set(this.entries.keys());
-      const paused = await this.pause.observe(new Set(entries.filter(isRunning).map(e => e.id)), this.listed);
-      return toSnapshot(this.version, entries, limit, paused, this.debug);
+      const paused = await this.pause.observe(
+        new Set(entries.filter(isRunning).map(e => e.id)),
+        new Set(this.entries.keys()),
+        k => this.client.get(`nzb/${k}/pause`),
+        (k, err) => this.debug(`nzbvortex: ${k} not paused — ${errText(err)}`),
+      );
+      return this.pause.shown(toSnapshot(this.version, entries, limit, paused, this.debug));
     } catch (err: unknown) {
       this.version = null;
       this.client.reset();
@@ -77,22 +72,20 @@ export class NvDriver implements ProgramDriver {
   public async command(cmd: Command): Promise<void> {
     switch (cmd.kind) {
       case "pause":
+        await this.pause.pauseOne(idOf(cmd.key), k => this.client.get(`nzb/${k}/pause`));
+        return;
       case "resume":
-        await this.client.get(`nzb/${idOf(cmd.key)}/${cmd.kind}`);
+        await this.pause.resumeOne(idOf(cmd.key), k => this.client.get(`nzb/${k}/resume`));
         return;
       case "remove":
         // `cancel` takes the NZB out of the queue and leaves its files, `cancelDelete` deletes them (documentation p. 20)
         await this.client.get(`nzb/${idOf(cmd.key)}/${cmd.deleteFiles ? "cancelDelete" : "cancel"}`);
         return;
-      case "add": {
-        // a GET with the link in the query, as NZBVortex's web interface and its PHP example send it
-        const answer = await this.client.get("nzb/add", { url: cmd.url });
-        if (await this.pause.isPaused()) {
-          const uuid = answer.add_uuid;
-          this.adding.push(typeof uuid === "string" && uuid !== "" ? uuid : null);
-        }
+      case "add":
+        // a GET with the link in the query, as NZBVortex's web interface and its PHP example send it; NZBVortex starts
+        // it: while the adapter holds the program paused, the poll that lists it pauses it
+        await this.client.get("nzb/add", { url: cmd.url });
         return;
-      }
       case "pauseAll":
         await this.pause.pauseEach(
           (await this.list()).filter(isRunning).map(e => e.id),
@@ -130,70 +123,6 @@ export class NvDriver implements ProgramDriver {
     const entries = recordsIn(answer.nzbs, "NZBVortex's queue").map(entryOf);
     this.entries = new Map(entries.map(e => [e.id, e]));
     return entries;
-  }
-
-  /**
-   * The links added while the pause holds: NZBVortex starts them, so the poll that finds one pauses and holds it — by
-   * its `addUUID`, or, without one, as one of the first new running entries; when the pause ended meanwhile, they run.
-   *
-   * @param entries this poll's queue
-   * @param before every id of the poll before
-   */
-  private async holdAdded(entries: readonly NvEntry[], before: ReadonlySet<string> | null): Promise<void> {
-    if (!(await this.pause.isPaused())) {
-      this.adding = [];
-      return;
-    }
-    const found: [NvEntry, string][] = [];
-    const left: (string | null)[] = [];
-    for (const uuid of this.adding) {
-      const hit = uuid === null ? undefined : entries.find(e => e.row.addUUID === uuid);
-      if (uuid !== null && hit) {
-        found.push([hit, uuid]);
-      } else {
-        left.push(uuid);
-      }
-    }
-    const blind = left.filter(u => u === null).length;
-    const fresh = before
-      ? entries.filter(e => !before.has(e.id) && isRunning(e) && !found.some(([f]) => f === e)).slice(0, blind)
-      : [];
-    // the blind links the fresh entries answer are done
-    let answered = fresh.length;
-    const next = left.filter(u => {
-      if (u === null && answered > 0) {
-        answered--;
-        return false;
-      }
-      return true;
-    });
-    // an entry that came in paused (a group of NZBVortex may say so) is no download the adapter stopped
-    const stop: [NvEntry, string | null][] = [
-      ...found.filter(([e]) => isRunning(e)),
-      ...fresh.map((e): [NvEntry, null] => [e, null]),
-    ];
-    // a hold that did not reach NZBVortex is tried again by the next poll: its link stays among the ones added
-    const pending = [...this.adding];
-    try {
-      for (const [e, link] of stop) {
-        try {
-          await this.client.get(`nzb/${e.id}/pause`);
-          await this.pause.hold(e.id);
-          e.paused = true;
-        } catch (err: unknown) {
-          // one NZBVortex refuses (finished or gone meanwhile) runs on
-          if (!(err instanceof ProtocolError)) {
-            throw err;
-          }
-          this.debug(`nzbvortex: ${e.id} not paused — ${errText(err)}`);
-        }
-        pending.splice(pending.indexOf(link), 1);
-      }
-    } catch (err: unknown) {
-      this.adding = pending;
-      throw err;
-    }
-    this.adding = next;
   }
 }
 

@@ -102,6 +102,32 @@ describe("JDownloader snapshot from the recorded answers (build 48637)", () => {
     expect(snap("limited").status).toMatchObject({ paused: false, speedLimitBps: 2000000 });
   });
 
+  it("shows what waits in the held program paused, and what still runs as it runs", () => {
+    const by = Object.fromEntries(snap("paused-global").items.map(i => [i.name, i.status]));
+    expect(by).toMatchObject({
+      big: "downloading",
+      queued: "paused",
+      stopped: "paused",
+      small: "completed",
+      missing: "failed",
+    });
+  });
+
+  it("does so without the link list and for a package a hoster lets wait", () => {
+    const held = (packages: unknown, links: unknown): string[] =>
+      toSnapshot("48637", { state: "STOPPED_STATE" }, packages, links, () => undefined).items.map(i => i.status);
+    const packages = [
+      { uuid: 10, name: "waits", enabled: true },
+      { uuid: 11, name: "runs", enabled: true, running: true },
+    ];
+    expect(held(packages, null)).toEqual(["paused", "downloading"]);
+    const links = [
+      { ...jdLinkFromRaw("ConditionalSkipReason:WaitingSkipReason"), packageUUID: 10 },
+      { ...jdLinkFromRaw("PluginProgress:WAIT"), packageUUID: 11 },
+    ];
+    expect(held(packages, links)).toEqual(["paused", "waiting"]);
+  });
+
   it("maps an extracted archive to completed", () => {
     expect(snap("extracted").items.find(i => i.name === "archive")?.status).toBe("completed");
   });
@@ -143,6 +169,11 @@ describe("JDownloader package rules (written out, not taken from map.ts)", () =>
     const skipped = link({ enabled: true, ...adv("ConditionalSkipReason", "WaitingSkipReason") });
     expect(st([running("DOWNLOAD"), extractErr])).toBe("downloading");
     expect(st([running("DOWNLOAD"), failed])).toBe("downloading");
+    // what still loads counts more than what is unpacked or moved beside it, as in pyLoad
+    expect(st([running("EXTRACTION"), running("DOWNLOAD")])).toBe("downloading");
+    expect(
+      st([link({ enabled: true, finished: true, ...adv("ExtractionStatus", "RUNNING") }), running("DOWNLOAD")]),
+    ).toBe("downloading");
     expect(st([running("DOWNLOAD"), skipped])).toBe("downloading");
     expect(st([link({ enabled: true, running: true })])).toBe("downloading");
   });

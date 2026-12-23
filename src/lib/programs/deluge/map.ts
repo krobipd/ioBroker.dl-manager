@@ -1,6 +1,6 @@
 import { recordMapIn } from "../../core/answer";
 import { RATIO_INFINITE, type DownloadItem, type ProgramSnapshot, type Status } from "../../core/model";
-import { unknownStatus } from "../../core/status";
+import { loadingStatus, unknownStatus } from "../../core/status";
 import { asRecord, asText, epochMs, eta, fromKiB, nonNegative, num, sizeOf } from "../../core/units";
 
 /** A torrent of `web.update_ui`. */
@@ -19,10 +19,7 @@ export interface DlTorrent {
   download_payload_rate?: unknown;
   /** Upload rate, B/s. */
   upload_payload_rate?: unknown;
-  /** Connected peers. */
-  num_peers?: unknown;
-  /** Connected seeds. */
-  num_seeds?: unknown;
+
   /** Seconds, 0 = no estimate, −1 = over a year. */
   eta?: unknown;
   /** Ratio, −1 = infinite. */
@@ -46,8 +43,7 @@ export const DL_KEYS = [
   "total_done",
   "download_payload_rate",
   "upload_payload_rate",
-  "num_peers",
-  "num_seeds",
+
   "eta",
   "ratio",
   "time_added",
@@ -56,14 +52,16 @@ export const DL_KEYS = [
   "label",
 ];
 
-/** Raw key = state, `:done` when the wanted bytes are all there, `:idle` = rate 0 and no peers. */
+/** Raw key = state, `:done` when the wanted bytes are all there, `:idle` = rate 0, `:metadata` = a magnet without it. */
 export const statusTable = [
   ["Downloading", "downloading"],
   ["Downloading:idle", "waiting"],
+  ["Downloading:metadata", "checking"],
   ["Seeding", "seeding"],
   ["Paused", "paused"],
   ["Paused:done", "completed"],
   ["Queued", "queued"],
+  ["Queued:done", "seeding"],
   ["Checking", "checking"],
   ["Allocating", "checking"],
   ["Moving", "postprocessing"],
@@ -79,10 +77,9 @@ export function dlTorrentFromRaw(raw: string): DlTorrent {
   return {
     state,
     progress: detail === "done" ? 100 : 50,
-    total_wanted: 1000,
+    total_wanted: detail === "metadata" ? 0 : 1000,
     total_done: detail === "done" ? 1000 : 500,
     download_payload_rate: detail === "idle" ? 0 : 1000,
-    num_peers: detail === "idle" ? 0 : 3,
   };
 }
 
@@ -93,18 +90,17 @@ export function dlTorrentFromRaw(raw: string): DlTorrent {
  */
 export function dlStatus(t: DlTorrent, debug: (msg: string) => void): { status: Status; error: string } {
   switch (t.state) {
-    case "Downloading": {
-      const idle =
-        (num(t.download_payload_rate) ?? 0) === 0 && (num(t.num_peers) ?? 0) === 0 && (num(t.num_seeds) ?? 0) === 0;
-      return { status: idle ? "waiting" : "downloading", error: "" };
-    }
+    case "Downloading":
+      // a magnet without its metadata wants 0 bytes (recording `metadata`)
+      return { status: loadingStatus(nonNegative(t.download_payload_rate), num(t.total_wanted) !== 0), error: "" };
     case "Seeding":
       return { status: "seeding", error: "" };
     case "Paused":
       // "done" by progress — a magnet without metadata wants 0 bytes and has 0 done
       return { status: (num(t.progress) ?? 0) >= 100 ? "completed" : "paused", error: "" };
     case "Queued":
-      return { status: "queued", error: "" };
+      // a finished one waits for its turn to seed, as qBittorrent's queuedUP
+      return { status: (num(t.progress) ?? 0) >= 100 ? "seeding" : "queued", error: "" };
     case "Checking":
     case "Allocating":
       return { status: "checking", error: "" };

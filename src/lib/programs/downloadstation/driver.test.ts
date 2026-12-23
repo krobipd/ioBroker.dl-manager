@@ -214,7 +214,7 @@ describe("Download Station driver", () => {
       expect.objectContaining({
         key: "dbid_1",
         name: "capture-magnet",
-        status: "downloading",
+        status: "checking",
         sizeBytes: null,
         doneBytes: 0,
         speedBps: 0,
@@ -262,7 +262,8 @@ describe("Download Station driver", () => {
     expect(s.items.map(i => [i.key, i.status, i.error])).toEqual([
       ["dbid_86", "downloading", ""],
       ["dbid_164", "downloading", ""],
-      ["dbid_486", "downloading", ""],
+      // a torrent of 0 bytes: its metadata is missing
+      ["dbid_486", "checking", ""],
       ["dbid_518", "paused", ""],
       ["dbid_522", "completed", ""],
       ["dbid_531", "completed", ""],
@@ -578,7 +579,8 @@ describe("Download Station driver", () => {
     expect(server.calls.filter(c => formOf(c).get("method") === "pause").map(c => formOf(c).get("id"))).toEqual([
       "dbid_1",
     ]);
-    expect(s.items.find(i => i.key === "dbid_3")?.status).toBe("downloading");
+    // a copy of the live magnet: it runs
+    expect(s.items.find(i => i.key === "dbid_3")?.status).toBe("checking");
   });
 
   it("holds the first task that comes new after an add made before the first poll, and asks nothing before", async () => {

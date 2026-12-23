@@ -6,7 +6,7 @@ import { memoryPauseStore } from "../../core/emulated-pause";
 import { AuthError } from "../../core/errors";
 import type { ProgramConfig } from "../../core/model";
 import { UtDriver } from "./driver";
-import { mapUtStatus, statusTable } from "./map";
+import { mapUtStatus, runs, statusTable } from "./map";
 
 /** The recording: µTorrent Server 3.3 build 30470 (live-programs run 43685205704, `test/live/programs/utorrent.mjs`). */
 const VERSION = "3.3.0.30470";
@@ -185,8 +185,8 @@ describe("µTorrent's driver", () => {
     // the magnet waits in the queue (200) and knows no size; a complete one waiting is a queued seed
     expect(running.get("nobody-seeds-this")).toMatchObject({ status: "queued", size: null });
     expect(running.get("check.bin")?.status).toBe("seeding");
-    // forced past the queue (137, "Finding peers") it loads
-    expect((await at("metadata")).get("nobody-seeds-this")).toMatchObject({ status: "downloading", size: null });
+    // forced past the queue (137, "Finding peers") it looks for its metadata
+    expect((await at("metadata")).get("nobody-seeds-this")).toMatchObject({ status: "checking", size: null });
     expect((await at("paused")).get("big.bin")?.status).toBe("paused");
     expect((await at("checking")).get("check.bin")?.status).toBe("checking");
     expect((await at("error")).get("gone.bin")).toMatchObject({
@@ -443,7 +443,12 @@ describe("µTorrent's answers", () => {
 });
 
 describe("µTorrent's driver — a torrent added during the pause", () => {
-  it("takes the first poll after a start as the list a new torrent is told by, even with an add before it", async () => {
+  it("takes the first poll after a start as the list a new torrent is told by, and pauses every new one that runs", async () => {
+    const rows = (st: UtState["state"]): [string, number][] =>
+      (loadFixture("utorrent", VERSION, st, "list").body as { torrents: [string, number][] }).torrents;
+    const known = new Set(rows("downloading").map(([hash]) => hash));
+    const fresh = rows("running").filter(([hash, status]) => !known.has(hash) && runs(status));
+    expect(fresh.length).toBeGreaterThan(1);
     const state: UtState = { state: "downloading" };
     const s = await utorrentServer(state);
     const store = memoryPauseStore({ paused: true, keys: [] });
@@ -453,27 +458,12 @@ describe("µTorrent's driver — a torrent added during the pause", () => {
       await d.poll();
       expect(s.calls.some(c => c.query.includes("action=pause"))).toBe(false);
       state.state = "running";
-      await d.poll();
-      expect(s.calls.filter(c => c.query.includes("action=pause&hash="))).toHaveLength(1);
-    } finally {
-      await s.close();
-    }
-  });
-
-  it("pauses nothing while the added torrent has not shown yet", async () => {
-    const state: UtState = { state: "downloading" };
-    const s = await utorrentServer(state);
-    try {
-      const d = new UtDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: memoryPauseStore() });
-      await d.poll();
-      await d.command({ kind: "pauseAll" });
-      await d.command({ kind: "add", url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" });
-      const from = s.calls.length;
-      await d.poll();
-      expect(s.calls.slice(from).some(c => c.query.includes("action=pause"))).toBe(false);
-      state.state = "running";
-      await d.poll();
-      expect(s.calls.slice(from).filter(c => c.query.includes("action=pause&hash="))).toHaveLength(1);
+      const items = new Map((await d.poll()).items.map(i => [i.key, i.status]));
+      expect((await store.load()).keys).toEqual(fresh.map(([hash]) => hash));
+      expect(s.calls.filter(c => c.query.includes("action=pause&hash="))).toHaveLength(fresh.length);
+      for (const [hash] of fresh) {
+        expect(["paused", "completed"]).toContain(items.get(hash));
+      }
     } finally {
       await s.close();
     }

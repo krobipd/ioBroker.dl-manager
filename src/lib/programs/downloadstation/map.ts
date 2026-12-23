@@ -1,8 +1,8 @@
 import { idIn, recordIn } from "../../core/answer";
 import { ProtocolError } from "../../core/errors";
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
-import { statusFrom } from "../../core/status";
-import { asRecord, asText, epochMs, fromKiB, nonNegative, num, round2, sizeOf } from "../../core/units";
+import { loadingStatus, statusFrom, type Loading } from "../../core/status";
+import { asRecord, asText, epochMs, fromKiB, nonNegative, num, ratioOf, sizeOf } from "../../core/units";
 
 /** One task of `SYNO.DownloadStation.Task list` with `additional=detail,transfer`. */
 export interface DsTask {
@@ -32,11 +32,14 @@ export function taskOf(entry: Record<string, unknown>): DsTask {
 /**
  * Raw status (Download Station API guide, appendix A) and the status it maps to. `waiting` waits for a place in the
  * queue, `filehosting_waiting` for a file host; `finishing` moves the finished file to its destination and `extracting`
- * unpacks it. A paused task that has every byte is completed (`paused:done`, like qBittorrent's pausedUP).
+ * unpacks it. A paused task that has every byte is completed (`paused:done`, like qBittorrent's pausedUP). `downloading`
+ * tells neither a task without a rate (`:idle`) nor a magnet without its metadata (`:metadata`).
  */
 export const statusTable = [
   ["waiting", "queued"],
   ["downloading", "downloading"],
+  ["downloading:idle", "waiting"],
+  ["downloading:metadata", "checking"],
   ["paused", "paused"],
   ["paused:done", "completed"],
   ["finishing", "postprocessing"],
@@ -49,6 +52,11 @@ export const statusTable = [
 ] as const satisfies readonly (readonly [string, Status])[];
 
 const STATUS = new Map<string, Status>(statusTable);
+const LOADING: Readonly<Record<Loading, string>> = {
+  downloading: "downloading",
+  waiting: "downloading:idle",
+  checking: "downloading:metadata",
+};
 
 /** What the emulated pause halts: what loads, seeds or waits for its turn — Download Station pauses these. */
 const RUNS: ReadonlySet<string> = new Set(["waiting", "downloading", "seeding", "filehosting_waiting"]);
@@ -78,6 +86,12 @@ export function rawStatus(t: DsTask): string {
   if (t.status === "paused") {
     const { size, done } = bytesOf(t);
     return size !== null && done === size ? "paused:done" : "paused";
+  }
+  if (t.status === "downloading") {
+    // a list without `transfer` tells no rate; a torrent of 0 bytes is a magnet without its metadata (the live list)
+    const transfer = asRecord(asRecord(t.row.additional).transfer);
+    const metadata = t.row.type !== "bt" || sizeOf(t.row.size) !== null;
+    return LOADING[loadingStatus(nonNegative(transfer.speed_download), metadata)];
   }
   return t.status;
 }
@@ -153,11 +167,11 @@ export function toSnapshot(
     const detail = asRecord(additional.detail);
     const transfer = additional.transfer === undefined ? null : asRecord(additional.transfer);
     const { size, done } = bytesOf(t);
-    const loads = status === "downloading";
+    const loads = t.status === "downloading";
     // a paused or finished task may keep its last rate; without `transfer` the answer has none
     // not again: null for a loading task without a rate — every recorded `transfer` carries it
     const speed = transfer ? (loads ? (nonNegative(transfer.speed_download) ?? 0) : 0) : null;
-    const uploaded = transfer ? nonNegative(transfer.size_uploaded) : null;
+
     const extra = asRecord(t.row.status_extra);
     return {
       key: t.id,
@@ -168,7 +182,7 @@ export function toSnapshot(
       speedBps: speed,
       uploadBps: transfer ? (loads || status === "seeding" ? (nonNegative(transfer.speed_upload) ?? 0) : 0) : null,
       // Download Station reports no ratio: what a torrent gave back over what it has
-      ratio: t.row.type === "bt" && uploaded !== null && done ? round2(uploaded / done) : null,
+      ratio: t.row.type === "bt" && transfer ? ratioOf(nonNegative(transfer.size_uploaded), done) : null,
       // and no time left: Sonarr's (size − loaded) / rate
       etaSeconds: speed && size !== null && done !== null && size > done ? Math.round((size - done) / speed) : null,
       addedMs: epochMs(detail.create_time),

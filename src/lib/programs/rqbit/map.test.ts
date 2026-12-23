@@ -23,16 +23,12 @@ describe("rqbit status", () => {
     expect(lines.join()).toContain("frozen:left");
   });
 
-  it("calls a live torrent without peer and without incoming bytes stalled, never a finished or a loading one", () => {
-    const live = (peers: number, mbps: number): Record<string, unknown> => ({
-      snapshot: { peer_stats: { live: peers } },
-      download_speed: { mbps },
-    });
-    expect(rawStatus({ state: "live", finished: false, live: live(0, 0) })).toBe("live:stalled");
-    expect(rawStatus({ state: "live", finished: false, live: live(0, 0.5) })).toBe("live:left");
-    expect(rawStatus({ state: "live", finished: false, live: live(2, 0) })).toBe("live:left");
-    expect(rawStatus({ state: "live", finished: true, live: live(0, 0) })).toBe("live:done");
-    // without its live block nothing tells the peers — a live torrent is then loading
+  it("calls a live torrent without incoming bytes stalled, never a finished or a loading one", () => {
+    const live = (mbps: number): Record<string, unknown> => ({ download_speed: { mbps } });
+    expect(rawStatus({ state: "live", finished: false, live: live(0) })).toBe("live:stalled");
+    expect(rawStatus({ state: "live", finished: false, live: live(0.5) })).toBe("live:left");
+    expect(rawStatus({ state: "live", finished: true, live: live(0) })).toBe("live:done");
+    // without its live block nothing tells the rate — a live torrent is then loading
     expect(rawStatus({ state: "live", finished: false, live: null })).toBe("live:left");
     expect(rawStatus({ state: "paused", finished: false })).toBe("paused:left");
     // a state that is no text keeps its value in the key, so the debug line of the unknown status names it

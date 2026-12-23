@@ -80,10 +80,10 @@ export class TblDriver implements ProgramDriver {
   public async command(cmd: Command): Promise<void> {
     switch (cmd.kind) {
       case "pause":
-        await this.stop(cmd.key);
+        await this.pause.pauseOne(cmd.key, k => this.stop(k));
         return;
       case "resume":
-        await this.client.send("PATCH", `/api/downloads/${cmd.key}`, { state: "resume" });
+        await this.pause.resumeOne(cmd.key, k => this.client.send("PATCH", `/api/downloads/${k}`, { state: "resume" }));
         return;
       case "remove":
         // remove_data decides whether the files go too (downloads_endpoint.py delete_download)
@@ -162,8 +162,14 @@ export class TblDriver implements ProgramDriver {
     // of a download whose stop may not have reached it
     const shown = this.running.filter(h => !NO_HANDLE.has(this.statuses.get(h) ?? "") && !this.unsure.has(h));
     await this.stopAgain();
-    const paused = await this.pause.observe(new Set(shown), new Set(hashes));
-    return toSnapshot(version, downloads, settings, paused, m => this.deps.log.debug(m));
+    const debug = (m: string): void => this.deps.log.debug(m);
+    const paused = await this.pause.observe(
+      new Set(shown),
+      new Set(hashes),
+      k => this.stop(k),
+      (k, err) => debug(`tribler: ${k} not paused — ${errText(err)}`),
+    );
+    return this.pause.shown(toSnapshot(version, downloads, settings, paused, debug));
   }
 
   /**

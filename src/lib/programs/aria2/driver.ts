@@ -72,9 +72,14 @@ export class AriaDriver implements ProgramDriver {
     const all = [...run, ...queued, ...done];
     // a finished download cannot be resumed — only active and waiting ones stay in the pause
     const resumable = new Set(gids([...run, ...queued]));
-    const paused = await this.pause.observe(new Set(this.running), resumable);
+    const paused = await this.pause.observe(
+      new Set(this.running),
+      resumable,
+      k => this.client.call("aria2.pause", [k]),
+      (k, err) => this.deps.log.debug(`aria2: ${k} not paused — ${errText(err)}`),
+    );
     const reported = asRecord(version).version;
-    return toSnapshot(asText(reported), all, stat, option, paused, m => this.deps.log.debug(m));
+    return this.pause.shown(toSnapshot(asText(reported), all, stat, option, paused, m => this.deps.log.debug(m)));
   }
 
   /**
@@ -90,10 +95,10 @@ export class AriaDriver implements ProgramDriver {
   public async command(cmd: Command): Promise<void> {
     switch (cmd.kind) {
       case "pause":
-        await this.client.call("aria2.pause", [cmd.key]);
+        await this.pause.pauseOne(cmd.key, k => this.client.call("aria2.pause", [k]));
         return;
       case "resume":
-        await this.client.call("aria2.unpause", [cmd.key]);
+        await this.pause.resumeOne(cmd.key, k => this.client.call("aria2.unpause", [k]));
         return;
       case "remove":
         // aria2's RPC deletes no file (RpcMethodFactory.cc): a removal that is to delete the files is refused

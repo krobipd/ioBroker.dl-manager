@@ -1,5 +1,6 @@
 import { idIn, recordsIn } from "../../core/answer";
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
+import { heldStatus } from "../../core/status";
 import { asRecord, asText, eta, nonNegative, sizeOf } from "../../core/units";
 
 /** One entry of `advancedStatus` — only the machine-readable id is read. */
@@ -99,6 +100,10 @@ export function packageStatus(
   const running = links.some(l => l.running === true);
   const task = (ids: ReadonlySet<string>): boolean =>
     links.some(l => l.running === true && ids.has(idOf(l, "PluginProgress")));
+  // what still loads counts more than an archive already unpacked beside it
+  if (task(new Set(["DOWNLOAD"]))) {
+    return { status: "downloading", error: "" };
+  }
   if (links.some(l => idOf(l, "ExtractionStatus") === "RUNNING") || task(POST_TASKS)) {
     return { status: "postprocessing", error: "" };
   }
@@ -112,9 +117,6 @@ export function packageStatus(
   const failed = links.find(l => FINAL_FAILED.test(idOf(l, "FinalLinkState")));
   if (failed && !running) {
     return { status: "failed", error: asText(failed.status) };
-  }
-  if (task(new Set(["DOWNLOAD"]))) {
-    return { status: "downloading", error: "" };
   }
   if (task(WAIT_TASKS)) {
     return { status: "waiting", error: "" };
@@ -249,12 +251,16 @@ export function toSnapshot(
 ): ProgramSnapshot {
   const t = asRecord(toolbar);
   const state = asText(t.state);
+  const paused = isHeld(state);
   const linkList = Array.isArray(links) ? (links as JdLink[]).filter(l => l && typeof l === "object") : null;
   const items: DownloadItem[] = [];
   for (const p of recordsIn(packages, "JDownloader's queryPackages")) {
     const key = idIn(p, "uuid", "JDownloader's queryPackages", "number");
     const own = linkList?.filter(l => l.packageUUID === p.uuid) ?? null;
-    const { status, error } = own ? packageStatus(own, debug) : { status: fromPackage(p), error: "" };
+    const { status: found, error } = own ? packageStatus(own, debug) : { status: fromPackage(p), error: "" };
+    // a held controller starts nothing new, what runs it lets finish
+    const runs = p.running === true || own?.some(l => l.running === true);
+    const status = paused && !runs ? heldStatus(found) : found;
     const added = (own ?? []).map(l => l.addedDate).filter((v): v is number => typeof v === "number" && v > 0);
     const done = (own ?? []).map(l => l.finishedDate).filter((v): v is number => typeof v === "number" && v > 0);
     items.push({
@@ -273,7 +279,7 @@ export function toSnapshot(
   return {
     status: {
       version,
-      paused: isHeld(state),
+      paused,
       downloadBps: nonNegative(t.speed),
       speedLimitBps: state !== "PAUSE" && t.limit === true ? (nonNegative(t.limitspeed) ?? 0) : 0,
     },

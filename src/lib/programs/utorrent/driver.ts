@@ -1,10 +1,11 @@
+import { errText } from "../../err-text";
 import { listIn, recordIn } from "../../core/answer";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError } from "../../core/errors";
 import type { Capability, Command, DriverDeps, ProgramConfig, ProgramDriver, ProgramSnapshot } from "../../core/model";
 import { num, toKiB } from "../../core/units";
 import { UtClient } from "./client";
-import { isRunning, PAUSED, runs, toSnapshot, torrentOf, type UtTorrent } from "./map";
+import { isRunning, PAUSED, runs, toSnapshot, torrentOf } from "./map";
 
 /**
  * @param keys info hashes
@@ -47,10 +48,6 @@ export class UtDriver implements ProgramDriver {
   private noGetVersion = false;
   /** The status bits of the last poll, by hash. */
   private statuses = new Map<string, number>();
-  /** Every hash of the last poll, to tell a new torrent; null before the first. */
-  private listed: ReadonlySet<string> | null = null;
-  /** Torrents added while the pause held, which µTorrent starts — the next new ones are paused and held. */
-  private adding = 0;
 
   /**
    * @param cfg the settings row
@@ -69,13 +66,16 @@ export class UtDriver implements ProgramDriver {
       const list = await this.client.call("list=1");
       const settings = await this.client.call("action=getsettings");
       const torrents = listIn(list.torrents, "µTorrent's torrent list").map(torrentOf);
-      await this.holdAdded(torrents);
       this.statuses = new Map(torrents.map(t => [t.hash, t.status]));
-      const running = new Set(torrents.filter(isRunning).map(t => t.hash));
-      const paused = await this.pause.observe(running, new Set(this.statuses.keys()));
+      const paused = await this.pause.observe(
+        new Set(torrents.filter(isRunning).map(t => t.hash)),
+        new Set(this.statuses.keys()),
+        k => this.client.call(`action=pause&${hashes([k])}`),
+        (k, err) => this.debug(`utorrent: ${k} not paused — ${errText(err)}`),
+      );
       const build = num(list.build);
       const version = this.version || (build === null ? "" : String(build));
-      return toSnapshot(version, torrents, settings.settings, paused, this.debug);
+      return this.pause.shown(toSnapshot(version, torrents, settings.settings, paused, this.debug));
     } catch (err: unknown) {
       this.version = null;
       throw err;
@@ -86,12 +86,12 @@ export class UtDriver implements ProgramDriver {
   public async command(cmd: Command): Promise<void> {
     switch (cmd.kind) {
       case "pause":
-        await this.client.call(`action=pause&${hashes([cmd.key])}`);
+        await this.pause.pauseOne(cmd.key, k => this.client.call(`action=pause&${hashes([k])}`));
         return;
       case "resume":
         // a paused one wakes with unpause, a stopped one with start (webui.js `getHashes`: unpause only takes bit 32)
-        await this.client.call(
-          `action=${(this.statuses.get(cmd.key) ?? 0) & PAUSED ? "unpause" : "start"}&${hashes([cmd.key])}`,
+        await this.pause.resumeOne(cmd.key, k =>
+          this.client.call(`action=${(this.statuses.get(k) ?? 0) & PAUSED ? "unpause" : "start"}&${hashes([k])}`),
         );
         return;
       case "remove":
@@ -99,12 +99,9 @@ export class UtDriver implements ProgramDriver {
         await this.client.call(`action=${cmd.deleteFiles ? "removedata" : "remove"}&${hashes([cmd.key])}`);
         return;
       case "add":
-        // add-url names no hash and the torrent starts at once: while the adapter holds the program paused, the next
-        // new torrent is paused and held (`holdAdded`)
+        // add-url names no hash and the torrent starts at once: while the adapter holds the program paused, the poll
+        // that lists it pauses it
         await this.client.call(`action=add-url&s=${encodeURIComponent(cmd.url)}`);
-        if (await this.pause.isPaused()) {
-          this.adding++;
-        }
         return;
       case "pauseAll":
         await this.pause.pause(
@@ -118,6 +115,14 @@ export class UtDriver implements ProgramDriver {
       case "resumeAll":
         await this.pause.resume(async keys => {
           await this.client.call(`action=unpause&${hashes(keys)}`);
+          // one the user resumed during the pause may be a stopped one, which unpause does not wake
+          const off = keys.filter(k => {
+            const status = this.statuses.get(k);
+            return status !== undefined && !runs(status) && !(status & PAUSED);
+          });
+          if (off.length) {
+            await this.client.call(`action=start&${hashes(off)}`);
+          }
         });
         return;
       case "setSpeedLimit":
@@ -157,33 +162,5 @@ export class UtDriver implements ProgramDriver {
       throw new ProtocolError("µTorrent's version is incomplete — answer refused");
     }
     return parts.join(".");
-  }
-
-  /**
-   * The torrents added while the pause holds: µTorrent starts them, so the first new running ones of this poll are
-   * paused and held — or, when the pause ended meanwhile, left running.
-   *
-   * @param torrents this poll's torrents (their status is set to paused here)
-   */
-  private async holdAdded(torrents: UtTorrent[]): Promise<void> {
-    const before = this.listed;
-    this.listed = new Set(torrents.map(t => t.hash));
-    if (!(await this.pause.isPaused())) {
-      this.adding = 0;
-      return;
-    }
-    if (!before) {
-      return;
-    }
-    const fresh = torrents.filter(t => !before.has(t.hash) && isRunning(t)).slice(0, this.adding);
-    if (!fresh.length) {
-      return;
-    }
-    await this.client.call(`action=pause&${hashes(fresh.map(t => t.hash))}`);
-    this.adding -= fresh.length;
-    for (const t of fresh) {
-      await this.pause.hold(t.hash);
-      t.status |= PAUSED;
-    }
   }
 }

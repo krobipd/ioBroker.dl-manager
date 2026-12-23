@@ -1,4 +1,6 @@
 import { ProtocolError } from "./errors";
+import type { ProgramSnapshot } from "./model";
+import { heldStatus } from "./status";
 
 /** What an emulated pause has to remember across a restart. */
 export interface PauseState {
@@ -33,8 +35,9 @@ export function memoryPauseStore(initial: PauseState = { paused: false, keys: []
 
 /**
  * A global pause for programs that do not have one (Transmission, aria2, qBittorrent < 5.3 — plan § 5.3): stop what
- * runs, remember exactly those, resume exactly those — and the downloads added stopped while it holds. A download the
- * user starts in the program itself ends it.
+ * runs, remember exactly those, resume exactly those. While it holds, the program starts nothing, as with a pause of its
+ * own (krobi 2026-12-23 11:44): a download added meanwhile, by whomever, waits with the others, and one resumed on its
+ * own runs when the pause ends. A held download the user starts in the program itself ends it.
  */
 export class EmulatedPause {
   private state: PauseState | null = null;
@@ -44,6 +47,13 @@ export class EmulatedPause {
   private expected = 0;
   /** Every key of the last poll, to tell a new download. */
   private listed: ReadonlySet<string> | null = null;
+  /** What runs in spite of the pause, as far as the last poll and the commands since tell. */
+  private running = new Set<string>();
+  /**
+   * The downloads that did not run when the pause began, or that a resume started before it broke off — never the
+   * pause's to stop; null = the next poll tells.
+   */
+  private idle: Set<string> | null = null;
 
   /** @param store where the state survives a restart */
   public constructor(private readonly store: PauseStore) {}
@@ -64,6 +74,10 @@ export class EmulatedPause {
       add = await stop(add);
     }
     this.settling = true;
+    // one the program refused to stop is no idle one: the next poll that finds it running stops it
+    const ran = new Set([...running, ...s.keys]);
+    this.idle = this.listed && new Set([...this.listed].filter(k => !ran.has(k)));
+    this.running = new Set(running.filter(k => !s.keys.includes(k) && !add.includes(k)));
     await this.write({ paused: true, keys: [...s.keys, ...add] });
   }
 
@@ -107,6 +121,52 @@ export class EmulatedPause {
     }
   }
 
+  /**
+   * The user pauses one download. One the pause holds is stopped already — it is no longer the pause's and stays
+   * stopped when that ends.
+   *
+   * @param key the download
+   * @param stop stops it in the program
+   */
+  public async pauseOne(key: string, stop: (key: string) => Promise<unknown>): Promise<void> {
+    const s = await this.load();
+    if (!s.paused || !s.keys.includes(key)) {
+      await stop(key);
+    }
+    if (s.paused) {
+      this.idle?.add(key);
+      await this.write({ paused: true, keys: s.keys.filter(k => k !== key) });
+    }
+  }
+
+  /**
+   * The user resumes one download. In a paused program it starts with the others when the pause ends.
+   *
+   * @param key the download
+   * @param start starts it in the program
+   */
+  public async resumeOne(key: string, start: (key: string) => Promise<unknown>): Promise<void> {
+    if (!(await this.load()).paused) {
+      await start(key);
+    } else if (!this.running.has(key)) {
+      await this.hold(key);
+    }
+  }
+
+  /**
+   * @param snapshot a poll
+   * @returns it, with what the pause holds shown as stopped — a program may list a download as running for a moment
+   *   after its stop
+   */
+  public shown(snapshot: ProgramSnapshot): ProgramSnapshot {
+    if (!this.state?.paused) {
+      return snapshot;
+    }
+    const held = new Set(this.state.keys);
+    const items = snapshot.items.map(i => (held.has(i.key) ? { ...i, status: heldStatus(i.status) } : i));
+    return { ...snapshot, items };
+  }
+
   /** @param key a download the adapter added stopped because it holds the program paused — resumed with the others */
   public async hold(key: string): Promise<void> {
     const s = await this.load();
@@ -134,7 +194,7 @@ export class EmulatedPause {
   /**
    * `resume` for a program that starts one download per call: one it refuses (gone meanwhile) is skipped; any other
    * failure ends the command and keeps the pause for the downloads not started yet — a started one no longer counts as
-   * held, so the next poll does not take it for one the user started.
+   * held, so the next poll neither takes it for one the user started nor stops it again.
    *
    * @param startOne starts one download in the program
    * @param refused hears a download the program refused to start
@@ -154,6 +214,7 @@ export class EmulatedPause {
         }
         refused(left[0], err);
       }
+      this.idle?.add(left[0]);
       left.shift();
     }
     await this.write({ paused: false, keys: [] });
@@ -161,14 +222,23 @@ export class EmulatedPause {
 
   /**
    * One poll's view: ends the pause when the user started a remembered download himself, forgets gone ones, takes
-   * new stopped ones the adapter added without a key.
+   * new stopped ones the adapter added without a key, stops and holds the ones that began to run since the pause. A
+   * stop the program refuses (`ProtocolError`) or that does not reach it is tried again with the next poll.
    *
    * @param running keys that run or wait now
    * @param listed every key the program lists (omit when unknown)
+   * @param stopOne stops one download in the program
+   * @param refused hears a download the program refused to stop
    * @returns whether the program counts as paused
    */
-  public async observe(running: ReadonlySet<string>, listed?: ReadonlySet<string>): Promise<boolean> {
+  public async observe(
+    running: ReadonlySet<string>,
+    listed?: ReadonlySet<string>,
+    stopOne?: (key: string) => Promise<unknown>,
+    refused?: (key: string, err: ProtocolError) => void,
+  ): Promise<boolean> {
     const s = await this.load();
+    this.running = new Set(running);
     const before = this.listed;
     this.listed = listed ?? null;
     if (!s.paused) {
@@ -188,6 +258,25 @@ export class EmulatedPause {
     this.expected -= added.length;
     if (kept.length !== s.keys.length || added.length) {
       await this.write({ paused: true, keys: [...kept, ...added] });
+    }
+    // the first poll after a restart: what runs or not then is no news
+    this.idle ??= new Set(listed);
+    for (const key of stopOne ? running : []) {
+      if (this.idle.has(key) || kept.includes(key)) {
+        continue;
+      }
+      try {
+        await stopOne?.(key);
+      } catch (err: unknown) {
+        if (!(err instanceof ProtocolError)) {
+          throw err;
+        }
+        refused?.(key, err);
+        continue;
+      }
+      this.running.delete(key);
+      this.settling = true;
+      await this.hold(key);
     }
     return true;
   }
@@ -212,6 +301,7 @@ export class EmulatedPause {
     }
     if (!next.paused) {
       this.expected = 0;
+      this.idle = null;
     }
     this.state = next;
     await this.store.save(next);

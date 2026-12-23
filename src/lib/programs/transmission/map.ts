@@ -1,5 +1,5 @@
 import { RATIO_INFINITE, type DownloadItem, type ProgramSnapshot, type Status } from "../../core/model";
-import { unknownStatus } from "../../core/status";
+import { loadingStatus, unknownStatus } from "../../core/status";
 import { asRecord, asText, doneOf, epochMs, eta, fromKiB, nonNegative, num, sizeOf } from "../../core/units";
 
 /** A torrent of `torrent_get`, keys in snake_case (legacy answers are converted by snakeKeys). */
@@ -34,8 +34,8 @@ export interface TrTorrent {
   done_date?: unknown;
   /** Labels (Transmission's categories). */
   labels?: unknown;
-  /** Downloading without peers. */
-  is_stalled?: unknown;
+  /** 0..1 — below 1 a magnet without its metadata (Vuze: 0). */
+  metadata_percent_complete?: unknown;
   /** Seed ratio reached — NOT "download finished". */
   is_finished?: unknown;
 }
@@ -64,7 +64,11 @@ export function snakeKeys(v: unknown): unknown {
   return v;
 }
 
-/** Raw key `<status>:<error>:<detail>` (detail: left, done, stalled) and the status it maps to. */
+/**
+ * Raw key `<status>:<error>:<detail>` (detail: left, done, stalled = no rate, metadata = a magnet without its metadata)
+ * and the status it maps to. Transmission's own `is_stalled` comes only after `queue_stalled_minutes` without traffic,
+ * and never while that switch is off (torrent.cc 4.1.5 `IsStalled`).
+ */
 export const statusTable = [
   ["0:0:left", "paused"],
   ["0:0:done", "completed"],
@@ -73,12 +77,14 @@ export const statusTable = [
   ["3:0:left", "queued"],
   ["4:0:left", "downloading"],
   ["4:0:stalled", "waiting"],
+  ["4:0:metadata", "checking"],
   ["5:0:done", "seeding"],
   ["6:0:done", "seeding"],
   ["4:1:left", "downloading"],
   ["4:2:left", "downloading"],
   ["6:2:done", "seeding"],
-  ["0:2:left", "failed"],
+  ["0:2:left", "paused"],
+  ["0:2:done", "completed"],
   ["4:3:left", "failed"],
   ["0:3:done", "failed"],
 ] as const satisfies readonly (readonly [string, Status])[];
@@ -95,9 +101,16 @@ export function trTorrentFromRaw(raw: string): TrTorrent {
     error: Number(error),
     percent_done: done ? 1 : 0.5,
     left_until_done: done ? 0 : 1000,
-    is_stalled: detail === "stalled",
+    rate_download: detail === "stalled" ? 0 : 1000,
+    metadata_percent_complete: detail === "metadata" ? 0 : 1,
   };
 }
+
+/**
+ * @param t a torrent
+ * @returns whether its metadata is there — it is where the answer does not say
+ */
+const hasMetadata = (t: TrTorrent): boolean => (num(t.metadata_percent_complete) ?? 1) >= 1;
 
 /**
  * @param t a torrent
@@ -108,8 +121,8 @@ export function trStatus(t: TrTorrent, debug: (msg: string) => void): { status: 
   const code = num(t.status);
   const err = num(t.error) ?? 0;
   const text = asText(t.error_string);
-  const running = code === 4 || code === 6;
-  if (err === 3 || (err === 2 && !running)) {
+  // only a local error stops the torrent — a tracker's (1, 2) leaves it as it is, a stopped one as the user stopped it
+  if (err === 3) {
     return { status: "failed", error: text };
   }
   const note = err === 1 || err === 2 ? text : "";
@@ -122,7 +135,7 @@ export function trStatus(t: TrTorrent, debug: (msg: string) => void): { status: 
     case 3:
       return { status: "queued", error: note };
     case 4:
-      return { status: t.is_stalled === true ? "waiting" : "downloading", error: note };
+      return { status: loadingStatus(nonNegative(t.rate_download), hasMetadata(t)), error: note };
     case 5:
     case 6:
       return { status: "seeding", error: note };
@@ -184,7 +197,8 @@ export function toSnapshot(
       continue;
     }
     const { status, error } = trStatus(t, debug);
-    const size = sizeOf(t.size_when_done);
+    // Vuze lists a magnet without its metadata with 16384 bytes of its own making (recording `running`)
+    const size = hasMetadata(t) ? sizeOf(t.size_when_done) : null;
     const left = nonNegative(t.left_until_done);
     items.push({
       key: t.hash_string,

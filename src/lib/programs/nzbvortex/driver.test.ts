@@ -73,6 +73,8 @@ interface NvState {
   lapseAs200?: boolean;
   /** These NZBs refuse a pause. */
   refusePause?: string[];
+  /** NZBs the user started in NZBVortex itself. */
+  started?: string[];
   /** The answer to a request ahead of every other route, undefined for the usual one. */
   route?: (call: RecordedCall) => FixtureAnswer | undefined;
 }
@@ -127,7 +129,10 @@ async function nvServer(state: NvState = {}): Promise<ContractServer> {
         return {
           body: {
             ...list,
-            nzbs: list.nzbs.map(e => ({ ...e, isPaused: pausedNow.get(String(e.id)) ?? e.isPaused })),
+            nzbs: list.nzbs.map(e => {
+              const id = String(e.id);
+              return { ...e, isPaused: !state.started?.includes(id) && (pausedNow.get(id) ?? e.isPaused) };
+            }),
           },
         };
       }
@@ -290,12 +295,12 @@ describe("NZBVortex driver", () => {
     expect((await driver.poll()).status.paused).toBe(false);
   });
 
-  it("ends the pause when the user starts one of its NZBs himself", async () => {
+  it("ends the pause when the user starts one of its NZBs in NZBVortex himself", async () => {
     await start();
     await driver.poll();
     await driver.command({ kind: "pauseAll" });
     expect((await driver.poll()).status.paused).toBe(true);
-    await driver.command({ kind: "resume", key: "11" });
+    state.started = ["11"];
     expect((await driver.poll()).status.paused).toBe(false);
   });
 
@@ -309,7 +314,7 @@ describe("NZBVortex driver", () => {
     expect(paths(back)).toEqual(["/api/nzb", "/api/nzb/11/resume"]);
   });
 
-  it("holds a link added during the pause by the add_uuid NZBVortex named for it", async () => {
+  it("holds a link added during the pause as soon as NZBVortex lists it", async () => {
     await start();
     await driver.poll();
     await driver.command({ kind: "pauseAll" });
@@ -336,22 +341,18 @@ describe("NZBVortex driver", () => {
     expect(paths(back)).toEqual(["/api/nzb", "/api/nzb/11/resume", "/api/nzb/12/resume", "/api/nzb/17/resume"]);
   });
 
-  it("holds a link added during the pause without add_uuid as the next new running NZB", async () => {
-    await start({ added: { result: "ok" } });
+  it("holds an NZB added in NZBVortex itself during the pause too, and only once", async () => {
+    await start();
     await driver.poll();
     await driver.command({ kind: "pauseAll" });
-    await driver.command({ kind: "add", url: "https://example.com/b.nzb" });
+    await driver.poll();
     const list = queue();
-    list.nzbs.push({ ...list.nzbs[1], id: 18, uiTitle: "nzb-added", addUUID: null });
+    list.nzbs.push({ ...list.nzbs[1], id: 18, uiTitle: "nzb-of-the-user", addUUID: null });
     state.list = list;
-    const s = await driver.poll();
-    expect(s.items.find(i => i.key === "18")?.status).toBe("paused");
-    // held once: the next poll pauses nothing more, not even an NZB the user adds in NZBVortex itself
     const from = server.calls.length;
+    expect((await driver.poll()).items.find(i => i.key === "18")?.status).toBe("paused");
     await driver.poll();
-    list.nzbs.push({ ...list.nzbs[1], id: 19, uiTitle: "nzb-of-the-user", addUUID: null });
-    await driver.poll();
-    expect(paths(from)).toEqual(["/api/nzb", "/api/speedlimit", "/api/nzb", "/api/speedlimit"]);
+    expect(paths(from)).toEqual(["/api/nzb", "/api/speedlimit", "/api/nzb/18/pause", "/api/nzb", "/api/speedlimit"]);
   });
 
   it("holds a link added during the pause on the next poll when the first hold did not reach NZBVortex (K4)", async () => {
@@ -370,27 +371,6 @@ describe("NZBVortex driver", () => {
     const back = server.calls.length;
     await driver.command({ kind: "resumeAll" });
     expect(paths(back)).toContain("/api/nzb/18/resume");
-  });
-
-  it("forgets a link it held before a hold did not reach NZBVortex — a later NZB of the user stays running (K4)", async () => {
-    await start({ added: { result: "ok" } });
-    await driver.poll();
-    await driver.command({ kind: "pauseAll" });
-    await driver.command({ kind: "add", url: "https://example.com/a.nzb" });
-    await driver.command({ kind: "add", url: "https://example.com/b.nzb" });
-    const list = queue();
-    list.nzbs.push({ ...list.nzbs[1], id: 18, uiTitle: "nzb-a", addUUID: null });
-    list.nzbs.push({ ...list.nzbs[1], id: 19, uiTitle: "nzb-b", addUUID: null });
-    state.list = list;
-    // 18 is held, the hold of 19 does not reach NZBVortex
-    state.route = c => (c.path === "/api/nzb/19/pause" ? { status: 503, body: "" } : undefined);
-    await expect(driver.poll()).rejects.toThrow(UnreachableError);
-    state.route = undefined;
-    await driver.poll();
-    list.nzbs.push({ ...list.nzbs[1], id: 20, uiTitle: "nzb-of-the-user", addUUID: null });
-    const from = server.calls.length;
-    await driver.poll();
-    expect(paths(from)).toEqual(["/api/nzb", "/api/speedlimit"]);
   });
 
   it("leaves a link added while nothing is paused running", async () => {
@@ -469,7 +449,7 @@ describe("NZBVortex driver", () => {
     await expect(driver.command({ kind: "pauseAll" })).rejects.toThrow(UnreachableError);
   });
 
-  it("remembers what it paused before a pause did not reach NZBVortex, and resumes that later (K4)", async () => {
+  it("pauses the rest with the next poll when a pause did not reach NZBVortex, and resumes all of them later (K4)", async () => {
     await start({ route: c => (c.path === "/api/nzb/12/pause" ? { status: 503, body: "" } : undefined) });
     await driver.poll();
     await expect(driver.command({ kind: "pauseAll" })).rejects.toThrow(UnreachableError);
@@ -477,7 +457,7 @@ describe("NZBVortex driver", () => {
     expect((await driver.poll()).status.paused).toBe(true);
     const back = server.calls.length;
     await driver.command({ kind: "resumeAll" });
-    expect(paths(back)).toEqual(["/api/nzb", "/api/nzb/11/resume"]);
+    expect(paths(back)).toEqual(["/api/nzb", "/api/nzb/11/resume", "/api/nzb/12/resume"]);
   });
 
   it("keeps the pause for what a resume did not reach yet, and resumes that next time (K4)", async () => {

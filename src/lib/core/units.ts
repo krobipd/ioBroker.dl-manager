@@ -191,3 +191,14 @@ export function epochMs(v: unknown): number | null {
 export function doneOf(size: number | null, left: number | null): number | null {
   return size !== null && left !== null ? Math.max(0, size - left) : null;
 }
+
+/**
+ * The ratio of a torrent whose program tells none.
+ *
+ * @param uploaded bytes given back
+ * @param done bytes loaded
+ * @returns given back over loaded, null while nothing is loaded
+ */
+export function ratioOf(uploaded: number | null, done: number | null): number | null {
+  return done && uploaded !== null ? round2(uploaded / done) : null;
+}

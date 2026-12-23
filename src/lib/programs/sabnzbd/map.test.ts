@@ -1,5 +1,5 @@
 import { loadFixture } from "../../../../test/helpers/fixtures";
-import { mapSabStatus, statusTable, toSnapshot } from "./map";
+import { mapSabStatus, statusTable, toSnapshot, userPause } from "./map";
 
 const queue = (version: string, state: string): Record<string, unknown> =>
   (loadFixture("sabnzbd", version, state, "queue").body as { queue: Record<string, unknown> }).queue;
@@ -106,16 +106,42 @@ describe("SABnzbd edge values", () => {
   });
 });
 
-describe("SABnzbd pause for post-processing (final review M5)", () => {
-  it("does not call its own pause for post-processing a user pause", () => {
-    const snap = toSnapshot(
-      { paused: true, slots: [{ nzo_id: "q1", status: "Downloading" }] },
-      [],
-      () => undefined,
-      true,
-    );
+describe("SABnzbd pause of the user and its own for post-processing (api.py build_queue, 4.5.5 and 5.2.0)", () => {
+  const slots = (...list: [status: string, priority?: string][]): Record<string, unknown> => ({
+    paused: true,
+    slots: list.map(([status, priority = "Normal"], i) => ({ nzo_id: `q${i}`, status, priority })),
+  });
+  const working = [{ nzo_id: "h", status: "Extracting", loaded: true }];
+
+  it("tells the two apart by the status SABnzbd gives a slot", () => {
+    expect(userPause(slots(["Queued"]), working, false)).toBe(true);
+    expect(userPause(slots(["Paused"], ["Downloading"]), working, true)).toBe(false);
+    expect(userPause(slots(["Propagating"]), working, true)).toBe(false);
+    expect(userPause({ ...slots(["Queued"]), paused: false }, [], true)).toBe(false);
+  });
+
+  it("does not take a job with priority Force for a sign — it loads during the user's pause too", () => {
+    expect(userPause(slots(["Downloading", "Force"], ["Queued"]), [], false)).toBe(true);
+    expect(userPause(slots(["Downloading", "Force"]), [], false)).toBe(true);
+  });
+
+  it("keeps the last answer while no slot tells and a job is post-processed, else it is the user's pause", () => {
+    expect(userPause(slots(), working, false)).toBe(false);
+    expect(userPause(slots(["Paused"]), working, true)).toBe(true);
+    expect(userPause(slots(), working, undefined)).toBe(true);
+    expect(userPause(slots(), [{ nzo_id: "h", status: "Completed", loaded: false }], false)).toBe(true);
+  });
+
+  it("shows the jobs waiting while SABnzbd holds itself, and a job the user stopped stays paused", () => {
+    const snap = toSnapshot(slots(["Downloading"], ["Propagating"], ["Paused"]), working, () => undefined, false);
     expect(snap.status.paused).toBe(false);
-    expect(snap.items[0].status).toBe("queued");
+    expect(snap.items.map(i => i.status)).toEqual(["queued", "waiting", "paused", "postprocessing"]);
+  });
+
+  it("shows every job paused under the user's pause but the forced one that loads on", () => {
+    const snap = toSnapshot(slots(["Queued"], ["Downloading", "Force"], ["Checking"]), [], () => undefined, true);
+    expect(snap.status.paused).toBe(true);
+    expect(snap.items.map(i => i.status)).toEqual(["paused", "downloading", "paused"]);
   });
 });
 

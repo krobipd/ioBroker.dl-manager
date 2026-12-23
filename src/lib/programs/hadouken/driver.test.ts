@@ -193,7 +193,7 @@ describe("Hadouken's driver", () => {
     expect(loading.get("stopped.bin")?.status).toBe("paused");
     const running = await at("running");
     // the magnet without metadata lists -1 bytes; complete ones started are seeds
-    expect(running.get("nobody-seeds-this")).toMatchObject({ status: "downloading", size: null });
+    expect(running.get("nobody-seeds-this")).toMatchObject({ status: "checking", size: null });
     expect(["check.bin", "done.bin", "gone.bin"].map(n => running.get(n)?.status)).toEqual([
       "seeding",
       "seeding",

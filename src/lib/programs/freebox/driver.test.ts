@@ -288,15 +288,16 @@ describe("Freebox driver", () => {
       ["510", "downloading", "", 1000],
       ["511", "failed", "nzb_missing_segments", null],
     ]);
-    // only a torrent is shared
-    expect(s.items.filter(i => i.ratio !== null).map(i => i.key)).toEqual(["506", "507"]);
+    // only a torrent is shared, and only one with something loaded has a ratio (506 stands at 0)
+    expect(s.items.filter(i => i.ratio !== null).map(i => i.key)).toEqual(["507"]);
   });
 
   it("reads a torrent's data check as checking and a stopped task as paused, as a running Freebox lists them", async () => {
     await start({ list: list("list-checking") });
+    // the first two load at 0 B/s
     expect((await driver.poll()).items.map(i => i.status)).toEqual([
-      "downloading",
-      "downloading",
+      "waiting",
+      "waiting",
       "checking",
       "checking",
       "checking",
@@ -437,7 +438,8 @@ describe("Freebox driver", () => {
     const s = await driver.poll();
     expect(s.status.paused).toBe(true);
     expect(s.items.find(i => i.key === "342")?.status).toBe("seeding");
-    expect(s.items.find(i => i.key === "341")?.status).toBe("paused");
+    // the ones it stopped show it at once: a finished torrent that seeded is completed
+    expect(s.items.find(i => i.key === "341")?.status).toBe("completed");
     const back = server.calls.length;
     await driver.command({ kind: "resumeAll" });
     const resumed = made(back).filter(c => c.startsWith("PUT"));
@@ -445,21 +447,38 @@ describe("Freebox driver", () => {
     expect(resumed).not.toContain(`PUT ${API}downloads/342`);
   });
 
-  it("stops and holds a link added during the pause, by the id the Freebox names for it", async () => {
-    await start();
+  it("stops and holds a link added during the pause as soon as the Freebox lists it", async () => {
+    await start({ list: list("list-stopped") });
     await driver.poll();
     await driver.command({ kind: "pauseAll" });
     const from = server.calls.length;
     await driver.command({ kind: "add", url: "https://example.com/a.torrent" });
-    expect(made(from)).toEqual([`POST ${API}downloads/add`, `PUT ${API}downloads/365`]);
+    expect(made(from)).toEqual([`POST ${API}downloads/add`]);
     expect(server.calls[from].body).toBe("download_url=https%3A%2F%2Fexample.com%2Fa.torrent");
     expect(server.calls[from].headers["content-type"]).toContain("application/x-www-form-urlencoded");
+    // the Freebox lists what the pause stopped as stopped, and the link added meanwhile (365) as loading
+    const after = list("list-stopped");
+    const rows = after.result ?? [];
+    after.result = [...rows.map(t => ({ ...t, status: "stopped" })), { ...rows[0], id: 365, status: "downloading" }];
+    state.list = after;
+    // the first stop does not reach the Freebox: the next poll sends it again
+    state.route = c => (c.method === "PUT" && c.path === `${API}downloads/365` ? { status: 503, body: "" } : undefined);
+    await expect(driver.poll()).rejects.toThrow(UnreachableError);
+    state.route = undefined;
+    const next = server.calls.length;
+    const s = await driver.poll();
+    expect(made(next)).toContain(`PUT ${API}downloads/365`);
+    // held from now on: it counts as stopped in this poll, so the pause holds
+    expect(s.items.find(i => i.key === "365")?.status).toBe("paused");
+    expect(s.status.paused).toBe(true);
     const back = server.calls.length;
     await driver.command({ kind: "resumeAll" });
-    expect(made(back)).toContain(`PUT ${API}downloads/365`);
+    expect(made(back).filter(c => c.startsWith("PUT"))).toEqual(
+      ["423", "424", "365"].map(id => `PUT ${API}downloads/${id}`),
+    );
   });
 
-  it("remembers what it stopped before a stop did not reach the Freebox, and resumes that later (K4)", async () => {
+  it("stops the rest with the next poll when a stop did not reach the Freebox, and resumes all of them later (K4)", async () => {
     await start({
       list: list("list-stopped"),
       route: c => (c.method === "PUT" && c.path === `${API}downloads/424` ? { status: 503, body: "" } : undefined),
@@ -470,7 +489,7 @@ describe("Freebox driver", () => {
     expect((await driver.poll()).status.paused).toBe(true);
     const back = server.calls.length;
     await driver.command({ kind: "resumeAll" });
-    expect(made(back).filter(c => c.startsWith("PUT"))).toEqual([`PUT ${API}downloads/423`]);
+    expect(made(back).filter(c => c.startsWith("PUT"))).toEqual([`PUT ${API}downloads/423`, `PUT ${API}downloads/424`]);
   });
 
   it("keeps the pause for what a resume did not reach yet, and resumes that next time (K4)", async () => {
@@ -485,43 +504,11 @@ describe("Freebox driver", () => {
     expect(made(back).filter(c => c.startsWith("PUT"))).toEqual([`PUT ${API}downloads/424`]);
   });
 
-  it("stops and holds a link added during the pause on the next poll when the first stop did not reach the Freebox (K4)", async () => {
+  it("lets a link added during the pause run when the pause ended before the next poll", async () => {
     await start({ list: list("list-stopped") });
     await driver.poll();
     await driver.command({ kind: "pauseAll" });
-    // the Freebox lists what the pause stopped as stopped, and the link added meanwhile (365) as loading
-    const after = list("list-stopped");
-    const rows = after.result ?? [];
-    after.result = [...rows.map(t => ({ ...t, status: "stopped" })), { ...rows[0], id: 365, status: "downloading" }];
-    state.list = after;
-    await driver.poll();
-    state.route = c => (c.method === "PUT" && c.path === `${API}downloads/365` ? { status: 503, body: "" } : undefined);
-    await expect(driver.command({ kind: "add", url: "https://example.com/a.torrent" })).rejects.toThrow(
-      UnreachableError,
-    );
-    state.route = undefined;
-    const from = server.calls.length;
-    const s = await driver.poll();
-    expect(made(from)).toContain(`PUT ${API}downloads/365`);
-    // held from now on: it counts as stopped in this poll, so the pause holds
-    expect(s.items.find(i => i.key === "365")?.status).toBe("paused");
-    expect(s.status.paused).toBe(true);
-    const back = server.calls.length;
-    await driver.command({ kind: "resumeAll" });
-    expect(made(back).filter(c => c.startsWith("PUT"))).toEqual(
-      ["423", "424", "365"].map(id => `PUT ${API}downloads/${id}`),
-    );
-  });
-
-  it("lets a link whose stop did not reach the Freebox run once the pause ended before the next poll (K4)", async () => {
-    await start({ list: list("list-stopped") });
-    await driver.poll();
-    await driver.command({ kind: "pauseAll" });
-    state.route = c => (c.method === "PUT" && c.path === `${API}downloads/365` ? { status: 503, body: "" } : undefined);
-    await expect(driver.command({ kind: "add", url: "https://example.com/a.torrent" })).rejects.toThrow(
-      UnreachableError,
-    );
-    state.route = undefined;
+    await driver.command({ kind: "add", url: "https://example.com/a.torrent" });
     await driver.command({ kind: "resumeAll" });
     const from = server.calls.length;
     await driver.poll();

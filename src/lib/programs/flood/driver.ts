@@ -70,10 +70,10 @@ export class FloodDriver implements ProgramDriver {
   public async command(cmd: Command): Promise<void> {
     switch (cmd.kind) {
       case "pause":
-        await this.client.send("POST", "/torrents/stop", { hashes: [cmd.key] });
+        await this.pause.pauseOne(cmd.key, k => this.client.send("POST", "/torrents/stop", { hashes: [k] }));
         return;
       case "resume":
-        await this.client.send("POST", "/torrents/start", { hashes: [cmd.key] });
+        await this.pause.resumeOne(cmd.key, k => this.client.send("POST", "/torrents/start", { hashes: [k] }));
         return;
       case "remove":
         // deleteData decides whether the files go too (shared/schema/api/torrents.ts `deleteTorrentsSchema`)
@@ -126,8 +126,14 @@ export class FloodDriver implements ProgramDriver {
     const settings = await this.readSettings();
     this.running = list.filter(([, t]) => isRunning(t)).map(([h]) => h);
     const loading = new Set(list.filter(([, t]) => isLoading(t)).map(([h]) => h));
-    const paused = await this.pause.observe(loading, new Set(list.map(([h]) => h)));
-    return toSnapshot(version, list, settings, paused, m => this.deps.log.debug(m));
+    const debug = (m: string): void => this.deps.log.debug(m);
+    const paused = await this.pause.observe(
+      loading,
+      new Set(list.map(([h]) => h)),
+      k => this.client.send("POST", "/torrents/stop", { hashes: [k] }),
+      (k, err) => debug(`flood: ${k} not paused — ${errText(err)}`),
+    );
+    return this.pause.shown(toSnapshot(version, list, settings, paused, debug));
   }
 
   /** @returns `GET /api/torrents` → `torrents` by hash, every entry with its hash */

@@ -115,7 +115,8 @@ describe("Transmission driver on the legacy protocol (4.0.6)", () => {
       const d = new TrDriver(cfg(s.baseUrl), { ...timers, log });
       const snap = await d.poll();
       expect(snap.status.version).toBe("4.0.6");
-      expect(snap.items.find(i => i.name === "big.bin")?.status).toBe("downloading");
+      // 0 B/s in this recording
+      expect(snap.items.find(i => i.name === "big.bin")?.status).toBe("waiting");
       const get = s.calls.find(c => c.body.includes('"torrent-get"'));
       expect(get?.body).toContain('"hashString"');
       await d.command({ kind: "remove", key: snap.items[0].key });

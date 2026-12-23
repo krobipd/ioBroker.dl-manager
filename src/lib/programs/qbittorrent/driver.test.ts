@@ -360,7 +360,9 @@ describe("qBittorrent driver", () => {
     const s = await qb53(true);
     try {
       const d = new QbDriver(cfg(s.baseUrl), { ...timers, log });
-      expect((await d.poll()).status.paused).toBe(true);
+      const snap = await d.poll();
+      expect(snap.status.paused).toBe(true);
+      expect(snap.items[0].status).toBe("paused");
       await d.command({ kind: "resumeAll" });
       await d.command({ kind: "pauseAll" });
       const paths = s.calls.map(c => c.path);

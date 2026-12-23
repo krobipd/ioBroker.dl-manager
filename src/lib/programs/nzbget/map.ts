@@ -107,8 +107,12 @@ export function toSnapshot(
   for (const g of recordsIn(groups, "NZBGet's listgroups")) {
     const id = idIn(g, "NZBID", "NZBGet's listgroups", "number");
     const raw = asText(g.Status);
-    const size = hiLo(g.FileSizeHi, g.FileSizeLo);
-    const left = hiLo(g.RemainingSizeHi, g.RemainingSizeLo);
+    // repair files NZBGet holds back count in its sizes but are loaded only when needed — its own web interface leaves
+    // them out as well; a job paused as a whole is one the user holds
+    const spare = raw === "PAUSED" ? 0 : (hiLo(g.PausedSizeHi, g.PausedSizeLo) ?? 0);
+    const without = (bytes: number | null): number | null => (bytes === null ? null : Math.max(0, bytes - spare));
+    const size = without(hiLo(g.FileSizeHi, g.FileSizeLo));
+    const left = without(hiLo(g.RemainingSizeHi, g.RemainingSizeLo));
     items.push({
       key: String(id),
       name: asText(g.NZBName) || String(id),
@@ -128,12 +132,15 @@ export function toSnapshot(
       continue;
     }
     const s = mapNzbStatus(`h:${raw}`, debug);
+    const size = hiLo(h.FileSizeHi, h.FileSizeLo);
+    const done = hiLo(h.DownloadedSizeHi, h.DownloadedSizeLo);
     items.push({
       key: String(id),
       name: asText(h.Name) || String(id),
       status: s,
-      sizeBytes: hiLo(h.FileSizeHi, h.FileSizeLo),
-      doneBytes: hiLo(h.DownloadedSizeHi, h.DownloadedSizeLo),
+      // a finished job never loaded the repair files it did not need: what it loaded is its size
+      sizeBytes: s === "completed" && size !== null && done ? Math.min(size, done) : size,
+      doneBytes: done,
       speedBps: null,
       etaSeconds: null,
       finishedMs: epochMs(h.HistoryTime),

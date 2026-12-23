@@ -1,6 +1,6 @@
 import { ProtocolError } from "../../core/errors";
 import { RATIO_INFINITE, type DownloadItem, type ProgramSnapshot, type Status } from "../../core/model";
-import { statusFrom } from "../../core/status";
+import { loadingStatus, statusFrom, type Loading } from "../../core/status";
 import { asText, doneOf, epochMs, eta, fromKiB, nonNegative, num, round2, sizeOf } from "../../core/units";
 
 /** Status bits of a row (webui.js `CONST.STATE_*`, Sonarr's UTorrentTorrentStatus). */
@@ -59,13 +59,16 @@ export function torrentOf(row: unknown): UtTorrent {
 /**
  * Raw key (the CSS class µTorrent's own Web UI gives the status, webui.js `getStatusInfo`) and the status it maps to. A
  * finished torrent paused is completed, like qBittorrent's pausedUP — the Web UI gives it the class Status_Paused too,
- * the key adds `:done`.
+ * the key adds `:done`. The Web UI's Status_Down does not tell a torrent without a rate (`:idle`) or without its
+ * metadata (`:metadata`) from one that loads.
  */
 export const statusTable = [
   ["Status_Paused", "paused"],
   ["Status_Paused:done", "completed"],
   ["Status_Up", "seeding"],
   ["Status_Down", "downloading"],
+  ["Status_Down:idle", "waiting"],
+  ["Status_Down:metadata", "checking"],
   ["Status_Checking", "checking"],
   ["Status_Error", "failed"],
   ["Status_Queued_Up", "seeding"],
@@ -75,6 +78,11 @@ export const statusTable = [
 ] as const satisfies readonly (readonly [string, Status])[];
 
 const STATUS = new Map<string, Status>(statusTable);
+const LOADING: Readonly<Record<Loading, string>> = {
+  downloading: "Status_Down",
+  waiting: "Status_Down:idle",
+  checking: "Status_Down:metadata",
+};
 
 /**
  * The status bits as µTorrent's own Web UI reads them (webui.js `getStatusInfo`), in its order: paused, started
@@ -89,7 +97,8 @@ export function rawStatus(t: UtTorrent): string {
     return done ? "Status_Paused:done" : "Status_Paused";
   }
   if (t.status & STARTED) {
-    return done ? "Status_Up" : "Status_Down";
+    // a magnet lists 0 bytes until its metadata is there (recording `metadata`)
+    return done ? "Status_Up" : LOADING[loadingStatus(nonNegative(t.row[AT.downSpeed]), num(t.row[AT.size]) !== 0)];
   }
   if (t.status & CHECKING) {
     return "Status_Checking";
@@ -183,9 +192,10 @@ export function toSnapshot(
 ): ProgramSnapshot {
   const items: DownloadItem[] = torrents.map(t => {
     const r = t.row;
-    const status = mapUtStatus(rawStatus(t), debug);
+    const raw = rawStatus(t);
+    const status = mapUtStatus(raw, debug);
     // a paused or stopped torrent keeps its last rates (recordings `paused`: 1394 B/s, `all-stopped`: 2417747 B/s)
-    const loads = status === "downloading";
+    const loads = raw.startsWith(LOADING.downloading);
     const speed = loads ? (nonNegative(r[AT.downSpeed]) ?? 0) : 0;
     const size = sizeOf(r[AT.size]);
     const ratio = num(r[AT.ratio]);

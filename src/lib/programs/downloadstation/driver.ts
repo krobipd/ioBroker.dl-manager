@@ -1,3 +1,4 @@
+import { errText } from "../../err-text";
 import { recordIn, recordsIn } from "../../core/answer";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError, RefusedError } from "../../core/errors";
@@ -52,10 +53,7 @@ export class DsDriver implements ProgramDriver {
   private config: Record<string, unknown> = {};
   /** The tasks of the last list, by id. */
   private tasks = new Map<string, DsTask>();
-  /** Every id of the last list, to tell a task added meanwhile. */
-  private listed: ReadonlySet<string> | null = null;
-  /** Links added while the pause holds whose task the next poll pauses. */
-  private adding = 0;
+
   /** Tasks the adapter paused, with the polls left in which one that runs again is paused once more. */
   private readonly watched = new Map<string, number>();
 
@@ -78,13 +76,14 @@ export class DsDriver implements ProgramDriver {
         await this.client.call("SYNO.DownloadStation.Info", "getconfig"),
         "Download Station's settings",
       );
-      // the ids move on only after the holds: a hold that did not reach Download Station finds its task new again
-      await this.holdAdded(tasks, this.listed);
-      this.listed = new Set(this.tasks.keys());
       const again = await this.pauseAgain(tasks);
-      const running = new Set(tasks.filter(t => isRunning(t) && !again.has(t.id)).map(t => t.id));
-      const paused = await this.pause.observe(running, this.listed);
-      return toSnapshot(this.info.version, tasks, this.config, this.info.manager, paused, this.debug);
+      const paused = await this.pause.observe(
+        new Set(tasks.filter(t => isRunning(t) && !again.has(t.id)).map(t => t.id)),
+        new Set(this.tasks.keys()),
+        k => this.haltOne(k),
+        (k, err) => this.debug(`downloadstation: ${k} not paused — ${errText(err)}`),
+      );
+      return this.pause.shown(toSnapshot(this.info.version, tasks, this.config, this.info.manager, paused, this.debug));
     } catch (err: unknown) {
       this.info = null;
       this.client.reset();
@@ -125,12 +124,13 @@ export class DsDriver implements ProgramDriver {
   public async command(cmd: Command): Promise<void> {
     switch (cmd.kind) {
       case "pause":
-        await this.each("pause", [cmd.key]);
-        this.watched.set(cmd.key, WATCH_POLLS);
+        await this.pause.pauseOne(cmd.key, k => this.haltOne(k));
         return;
       case "resume":
-        this.watched.delete(cmd.key);
-        await this.each("resume", [cmd.key]);
+        await this.pause.resumeOne(cmd.key, k => {
+          this.watched.delete(k);
+          return this.each("resume", [k]);
+        });
         return;
       case "remove": {
         // Download Station keeps a finished task's files and discards what an unfinished one loaded, with or without
@@ -145,10 +145,8 @@ export class DsDriver implements ProgramDriver {
       }
       case "add":
         // one link per call: v1 reads `uri` as a comma-separated list (cmeans tasks.py, #397)
+        // Download Station starts the task and names no id: while the pause holds, the poll that lists it pauses it
         await this.client.call("SYNO.DownloadStation.Task", "create", { uri: cmd.url.replace(/,/g, "\\,") });
-        if (await this.pause.isPaused()) {
-          this.adding++;
-        }
         return;
       case "pauseAll":
         await this.pause.pause(
@@ -230,37 +228,10 @@ export class DsDriver implements ProgramDriver {
     return done;
   }
 
-  /**
-   * The tasks added while the pause holds: Download Station starts them, so the first new running ones of this poll are
-   * paused and held — or, when the pause ended meanwhile, left running.
-   *
-   * @param tasks this poll's tasks
-   * @param before every id of the poll before
-   */
-  private async holdAdded(tasks: readonly DsTask[], before: ReadonlySet<string> | null): Promise<void> {
-    if (!(await this.pause.isPaused())) {
-      this.adding = 0;
-      return;
-    }
-    if (!before) {
-      return;
-    }
-    const fresh = tasks
-      .filter(t => !before.has(t.id) && isRunning(t))
-      .slice(0, this.adding)
-      .map(t => t.id);
-    if (!fresh.length) {
-      return;
-    }
-    const held = await this.halt(fresh);
-    this.adding -= fresh.length;
-    for (const k of held) {
-      await this.pause.hold(k);
-      const t = this.tasks.get(k);
-      if (t) {
-        t.status = "paused";
-      }
-    }
+  /** @param key the task to pause — watched, as Download Station may start it once more */
+  private async haltOne(key: string): Promise<void> {
+    await this.each("pause", [key]);
+    this.watched.set(key, WATCH_POLLS);
   }
 
   /**

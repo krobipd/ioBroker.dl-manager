@@ -1,3 +1,4 @@
+import { errText } from "../../err-text";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError } from "../../core/errors";
 import type {
@@ -10,7 +11,7 @@ import type {
   ProgramConfig,
 } from "../../core/model";
 import { QbClient } from "./client";
-import { MaindataState, parseQbVersion, qbRunning, toSnapshot } from "./map";
+import { hasSessionPause, MaindataState, parseQbVersion, qbRunning, sessionPaused, toSnapshot } from "./map";
 
 /** Extras of a torrent: recheck (button) and force start (switch, mirrored from `force_start`). */
 const EXTRAS: readonly ExtraDefinition[] = [
@@ -94,33 +95,47 @@ export class QbDriver implements ProgramDriver {
     }
     this.maindata.apply((await this.client.get(`sync/maindata?rid=${this.maindata.rid}`)).json());
     const listed = new Set(Object.keys(this.maindata.torrents));
-    const session = this.maindata.serverState.session_state;
-    const paused =
-      this.hasSessionPause() && typeof session === "boolean"
-        ? session
-        : await this.pause.observe(qbRunning(this.maindata), listed);
-    return toSnapshot(this.version, this.maindata, paused, m => this.deps.log.debug(m));
+    const debug = (m: string): void => this.deps.log.debug(m);
+    if (hasSessionPause(this.version)) {
+      return toSnapshot(this.version, this.maindata, sessionPaused(this.version, this.maindata) === true, debug);
+    }
+    const paused = await this.pause.observe(
+      qbRunning(this.maindata),
+      listed,
+      k => this.client.post(this.verbs.stop, { hashes: k }),
+      (k, err) => debug(`qbittorrent: ${k} not paused — ${errText(err)}`),
+    );
+    return this.pause.shown(toSnapshot(this.version, this.maindata, paused, debug));
+  }
+
+  /** @returns qBittorrent's words for pausing and resuming a torrent — 5.0 renamed both */
+  private get verbs(): { stop: string; start: string } {
+    return parseQbVersion(this.version)[0] >= 5
+      ? { stop: "torrents/stop", start: "torrents/start" }
+      : { stop: "torrents/pause", start: "torrents/resume" };
   }
 
   /** @param cmd the command */
   public async command(cmd: Command): Promise<void> {
-    const [major] = parseQbVersion(this.version);
-    const stop = major >= 5 ? "torrents/stop" : "torrents/pause";
-    const start = major >= 5 ? "torrents/start" : "torrents/resume";
+    const { stop, start } = this.verbs;
     switch (cmd.kind) {
       case "pause":
-        await this.client.post(stop, { hashes: cmd.key });
+        await (hasSessionPause(this.version)
+          ? this.client.post(stop, { hashes: cmd.key })
+          : this.pause.pauseOne(cmd.key, k => this.client.post(stop, { hashes: k })));
         return;
       case "resume":
-        await this.client.post(start, { hashes: cmd.key });
+        await (hasSessionPause(this.version)
+          ? this.client.post(start, { hashes: cmd.key })
+          : this.pause.resumeOne(cmd.key, k => this.client.post(start, { hashes: k })));
         return;
       case "remove":
         // deleteFiles deletes what qBittorrent loaded for the torrent, finished or not (WebUI API `torrents/delete`)
         await this.client.post("torrents/delete", { hashes: cmd.key, deleteFiles: cmd.deleteFiles ? "true" : "false" });
         return;
       case "add": {
-        const held = (await this.pause.isPaused()) && !this.hasSessionPause();
-        const stopped = held ? { [major >= 5 ? "stopped" : "paused"]: "true" } : {};
+        const held = (await this.pause.isPaused()) && !hasSessionPause(this.version);
+        const stopped = held ? { [parseQbVersion(this.version)[0] >= 5 ? "stopped" : "paused"]: "true" } : {};
         await this.client.post("torrents/add", { urls: cmd.url, ...stopped }, true);
         if (held) {
           // qBittorrent loads a link after it answers — the poll that lists the new torrent hands it to the pause
@@ -129,7 +144,7 @@ export class QbDriver implements ProgramDriver {
         return;
       }
       case "pauseAll":
-        if (this.hasSessionPause()) {
+        if (hasSessionPause(this.version)) {
           await this.client.post("transfer/pauseSession");
           return;
         }
@@ -139,7 +154,7 @@ export class QbDriver implements ProgramDriver {
         });
         return;
       case "resumeAll":
-        if (this.hasSessionPause()) {
+        if (hasSessionPause(this.version)) {
           await this.client.post("transfer/resumeSession");
           return;
         }
@@ -178,11 +193,5 @@ export class QbDriver implements ProgramDriver {
   public close(): Promise<void> {
     this.client.close();
     return Promise.resolve();
-  }
-
-  /** @returns whether this version has a real session pause (5.3, WebAPI 2.16.2) */
-  private hasSessionPause(): boolean {
-    const [major, minor] = parseQbVersion(this.version);
-    return major > 5 || (major === 5 && minor >= 3);
   }
 }

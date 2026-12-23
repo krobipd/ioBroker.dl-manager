@@ -1,6 +1,6 @@
 import { ProtocolError } from "../../core/errors";
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
-import { statusFrom } from "../../core/status";
+import { loadingStatus, statusFrom, type Loading } from "../../core/status";
 import { asText, epochMs, eta, nonNegative, num, round2, sizeOf } from "../../core/units";
 
 /**
@@ -65,7 +65,8 @@ export function torrentOf(row: unknown): HkTorrent {
 /**
  * Raw key (the CSS class Hadouken's own Web UI gives the status, webui.js `getStatusInfo`) and the status it maps to. A
  * finished torrent paused is completed, like qBittorrent's pausedUP — the Web UI gives it the class Status_Paused too,
- * the key adds `:done`.
+ * the key adds `:done`. The Web UI's Status_Down does not tell a torrent without a rate (`:idle`) or without its
+ * metadata (`:metadata`) from one that loads.
  */
 export const statusTable = [
   ["Status_Error", "failed"],
@@ -74,11 +75,18 @@ export const statusTable = [
   ["Status_Paused:done", "completed"],
   ["Status_Up", "seeding"],
   ["Status_Down", "downloading"],
+  ["Status_Down:idle", "waiting"],
+  ["Status_Down:metadata", "checking"],
   ["Status_Queued_Up", "seeding"],
   ["Status_Queued_Down", "queued"],
 ] as const satisfies readonly (readonly [string, Status])[];
 
 const STATUS = new Map<string, Status>(statusTable);
+const LOADING: Readonly<Record<Loading, string>> = {
+  downloading: "Status_Down",
+  waiting: "Status_Down:idle",
+  checking: "Status_Down:metadata",
+};
 
 /**
  * The status bits as Hadouken's own Web UI reads them (webui.js `getStatusInfo`), in its order: error, checking,
@@ -100,7 +108,7 @@ export function rawStatus(t: HkTorrent): string {
     return done ? "Status_Paused:done" : "Status_Paused";
   }
   if (t.status & STARTED) {
-    return done ? "Status_Up" : "Status_Down";
+    return done ? "Status_Up" : LOADING[loadingStatus(nonNegative(t.row[AT.downSpeed]), num(t.row[AT.size]) !== -1)];
   }
   if (t.status & QUEUED) {
     return done ? "Status_Queued_Up" : "Status_Queued_Down";
@@ -187,8 +195,9 @@ export function toSnapshot(
 ): ProgramSnapshot {
   const items: DownloadItem[] = torrents.map(t => {
     const r = t.row;
-    const status = mapHkStatus(rawStatus(t), debug);
-    const loads = status === "downloading";
+    const raw = rawStatus(t);
+    const status = mapHkStatus(raw, debug);
+    const loads = raw.startsWith(LOADING.downloading);
     const speed = loads ? (nonNegative(r[AT.downSpeed]) ?? 0) : 0;
     // a magnet without its metadata lists -1 bytes
     const size = sizeOf(r[AT.size]);

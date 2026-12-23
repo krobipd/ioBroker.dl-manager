@@ -40,8 +40,6 @@ export class FbxDriver implements ProgramDriver {
   private version: string | null = null;
   /** Every id of the last list. */
   private listed = new Set<string>();
-  /** Links added while the pause holds whose stop has not reached the Freebox yet — the next poll stops them. */
-  private adding: string[] = [];
 
   /**
    * @param cfg the settings row
@@ -61,9 +59,13 @@ export class FbxDriver implements ProgramDriver {
       const limits = limitsOf(
         recordIn(await this.client.call("GET", "downloads/config/"), "the Freebox's download config"),
       );
-      await this.holdAdded(tasks);
-      const paused = await this.pause.observe(new Set(tasks.filter(isRunning).map(t => t.id)), this.listed);
-      return toSnapshot(this.version, tasks, limits, paused, this.debug);
+      const paused = await this.pause.observe(
+        new Set(tasks.filter(isRunning).map(t => t.id)),
+        this.listed,
+        k => this.setStatus(k, "stopped"),
+        (k, err) => this.debug(`freebox: ${k} not stopped — ${errText(err)}`),
+      );
+      return this.pause.shown(toSnapshot(this.version, tasks, limits, paused, this.debug));
     } catch (err: unknown) {
       this.version = null;
       this.client.reset();
@@ -75,27 +77,20 @@ export class FbxDriver implements ProgramDriver {
   public async command(cmd: Command): Promise<void> {
     switch (cmd.kind) {
       case "pause":
-        await this.setStatus(idOf(cmd.key), "stopped");
+        await this.pause.pauseOne(idOf(cmd.key), k => this.setStatus(k, "stopped"));
         return;
       case "resume":
-        await this.setStatus(idOf(cmd.key), "downloading");
+        await this.pause.resumeOne(idOf(cmd.key), k => this.setStatus(k, "downloading"));
         return;
       case "remove":
         // the task leaves the list; its files stay, or go with `/erase` (documentation download: delete, erase)
         await this.client.call("DELETE", `downloads/${idOf(cmd.key)}${cmd.deleteFiles ? "/erase" : ""}`);
         return;
       case "add": {
+        // the Freebox starts the task: while the adapter holds the program paused, the next poll stops it
         const added = await this.client.call("POST", "downloads/add", { form: { download_url: cmd.url } });
-        const id = idIn(
-          recordIn(added, "the Freebox's answer to the link"),
-          "id",
-          "the Freebox's answer to the link",
-          "number",
-        );
-        if (await this.pause.isPaused()) {
-          this.adding.push(id);
-          await this.holdAdded();
-        }
+        const what = "the Freebox's answer to the link";
+        idIn(recordIn(added, what), "id", what, "number");
         return;
       }
       case "pauseAll":
@@ -143,37 +138,6 @@ export class FbxDriver implements ProgramDriver {
    */
   private async setStatus(id: string, status: "stopped" | "downloading"): Promise<void> {
     await this.client.call("PUT", `downloads/${id}`, { json: { status } });
-  }
-
-  /**
-   * The links added while the pause holds: the Freebox starts them, so each is stopped and held — one it refuses
-   * (finished or gone meanwhile) runs on, one whose stop did not reach it stays for the next poll; when the pause ended
-   * meanwhile, they run.
-   *
-   * @param tasks this poll's list — a task stopped here counts as stopped in it
-   */
-  private async holdAdded(tasks: readonly FbxTask[] = []): Promise<void> {
-    if (!(await this.pause.isPaused())) {
-      this.adding = [];
-      return;
-    }
-    while (this.adding.length) {
-      const id = this.adding[0];
-      try {
-        await this.setStatus(id, "stopped");
-        await this.pause.hold(id);
-        const t = tasks.find(x => x.id === id);
-        if (t) {
-          t.status = "stopped";
-        }
-      } catch (err: unknown) {
-        if (!(err instanceof ProtocolError)) {
-          throw err;
-        }
-        this.debug(`freebox: ${id} not stopped — ${errText(err)}`);
-      }
-      this.adding.shift();
-    }
   }
 
   /**

@@ -91,12 +91,19 @@ describe("Flood status", () => {
       "done.bin": "seeding",
       "gone.bin": "failed",
       "late.bin": "checking",
-      "nobody-seeds-this": "waiting",
+      "nobody-seeds-this": "checking",
       "queued.bin": "waiting",
       "stopped.bin": "paused",
     });
     expect(statuses("4.16.4-qbittorrent", "checking")["check.bin"]).toBe("checking");
     expect(statuses("4.16.4-qbittorrent", "running")["big.bin"]).toBe("downloading");
+  });
+
+  it("calls a running magnet without its metadata checking behind every backend, its size unknown", () => {
+    for (const v of ["4.11.0-transmission", "4.16.4-deluge", "4.16.4-transmission", "4.16.4-rtorrent"]) {
+      const m = snap(v, "added-stopped").items.find(i => i.name === "nobody-seeds-this" || i.name.endsWith(".meta"));
+      expect([v, m?.status, m?.sizeBytes]).toEqual([v, "checking", null]);
+    }
   });
 
   it("tells a finished stopped torrent by its bytes — Transmission's flag `complete` on a magnet without metadata", () => {
@@ -224,9 +231,46 @@ describe("Flood snapshot", () => {
     expect(rawStatus(t(["moving", "seeding"])[1])).toBe("moving");
     const item = (status: string[], more: Record<string, unknown> = {}): ReturnType<typeof toSnapshot>["items"][0] =>
       toSnapshot("", [t(status, more)], null, false, () => undefined).items[0];
-    expect(item(["downloading", "inactive"], { downRate: 500 })).toMatchObject({ status: "waiting", speedBps: 500 });
-    expect(item(["seeding"], { tags: ["tv", 3, "hd"] }).category).toBe("tv,hd");
+    // the rate decides as in every other program: rTorrent's gateway calls a torrent that only uploads active
+    expect(item(["downloading", "active"], { downRate: 0, upRate: 70, sizeBytes: 9 })).toMatchObject({
+      status: "waiting",
+      speedBps: 0,
+      uploadBps: 70,
+    });
+    expect(item(["downloading", "inactive"], { downRate: 500, sizeBytes: 9 })).toMatchObject({
+      status: "downloading",
+      speedBps: 500,
+    });
+    expect(item(["seeding"], { tags: ["tv", 3, "hd"] }).category).toBe("tv, hd");
     expect(item(["seeding"]).category).toBe("");
+  });
+
+  it("reads what Flood tells from 4.17 on: a queue, a tracker's warning and qBittorrent's category", () => {
+    const item = (status: string[], more: Record<string, unknown> = {}): ReturnType<typeof toSnapshot>["items"][0] =>
+      toSnapshot(
+        "4.20.1",
+        [["H", { hash: "H", name: "x", status, sizeBytes: 9, ...more }]],
+        null,
+        false,
+        () => undefined,
+      ).items[0];
+    expect(item(["inactive", "downloading", "queued"], { downRate: 0 }).status).toBe("queued");
+    // as qBittorrent's queuedUP and Transmission's waiting check in their own drivers
+    expect(item(["complete", "inactive", "seeding", "queued"]).status).toBe("seeding");
+    expect(item(["checking", "queued"]).status).toBe("checking");
+    // before 4.17 a tracker's answer came with the flag error — the text shows either way, the torrent goes on
+    expect(item(["seeding", "warning"], { message: "unregistered torrent" })).toMatchObject({
+      status: "seeding",
+      error: "unregistered torrent",
+    });
+    expect(item(["seeding", "warning"], { message: "Tracker: [Tried all trackers.]" }).error).toBe("");
+    expect(item(["seeding"], { category: "movies", tags: ["tv"] }).category).toBe("movies");
+    expect(item(["seeding"], { category: "", tags: ["tv"] }).category).toBe("tv");
+  });
+
+  it("reads Deluge's move, which Flood passes on as an error with the message OK", () => {
+    const moving = { status: ["error", "complete", "inactive"], message: "OK" };
+    expect([rawStatus(moving), isRunning(moving)]).toEqual(["moving", true]);
   });
 });
 

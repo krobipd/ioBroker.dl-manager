@@ -135,7 +135,7 @@ Only the datapoints a program really supports are created — pyLoad has no paus
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `online` is false, `error` shows a network text         | The program is not reachable from the ioBroker host — host, port, HTTPS, firewall                                                                                                                 |
 | A warning "login rejected" and an ioBroker notification | The program refused the login. The adapter asks it no more (qBittorrent and Transmission lock an address after failed logins) until its card changes; the warning names what to check on the card |
-| `error` is `Unknown`                                    | The program has not been asked yet, the adapter is stopped, or its card cannot run — the card says why                                                                                            |
+| `error` is `Unknown`                                    | The program has not been asked yet, the adapter is stopped, or its card cannot run — the card says why. On a failed download: the program names no reason                                         |
 | A download disappears                                   | The program removed it, or the tree settings leave it out — its status is not shown, or the program has more downloads than the limit                                                             |
 | pyLoad reports "too many requests"                      | pyLoad allows 100 calls a minute — raise the query interval                                                                                                                                       |
 
@@ -155,6 +155,10 @@ The test button on a program's card asks the program once and shows its answer.
 - New: the switch "Also delete the files when removing" on the settings page and on the card of each program that can delete files, off by default
 - Changed: a download has no remove datapoint while its program cannot remove it as the switch says
 - Changed: requires js-controller 8.0.2 and admin 8.3.27
+- Changed: torrents show the same status in every program: waiting without speed, checking without metadata; a paused program shows its unfinished downloads as paused
+- Changed: while a program is paused, a download added in it or resumed on its own waits until the pause ends, in every program
+- Changed: the error of a download is filled only when it failed, with Unknown when the program names no reason; tracker messages of a running torrent no longer show
+- Changed: time left shows only while a download loads, the finish time only once it is finished, and the ratio stays empty while nothing is loaded, in every program
 - Fixed: a password or API key typed into a program's dialog no longer appears in the log
 - Fixed: with rqbit, rTorrent and Tribler, pausing all no longer stops halfway when a download ended meanwhile
 - Fixed: when the connection breaks off during pause all or resume all, the downloads already paused are resumed later
@@ -164,6 +168,8 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: Flood shows the infinite ratio of Deluge and qBittorrent instead of none
 - Fixed: the log line of pause all names a program that refused apart from one that was not reachable
 - Fixed: a script testing a connection gets the error as its answer when the test itself fails
+- Fixed: pausing a download that already stands or resuming one that already runs is no longer an error with some programs
+- Fixed: NZBGet sizes no longer count repair files it holds back, and rTorrent labels set in ruTorrent show with their spaces and special characters
 
 ### 0.5.0 (2026-11-19) — stable
 

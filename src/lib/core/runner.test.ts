@@ -1,6 +1,6 @@
 import type { Mock } from "vitest";
 import { AuthError, ProtocolError, UnreachableError } from "./errors";
-import type { Command, ProgramDriver, ProgramSnapshot } from "./model";
+import type { Command, DownloadItem, ProgramDriver, ProgramSnapshot } from "./model";
 import {
   BACKOFF_MAX_MS,
   nextPollMs,
@@ -425,6 +425,54 @@ describe("ProgramRunner", () => {
     releases.shift()?.();
     await flush();
     expect(tree.sync.mock.calls.map(([s]) => s.status.paused)).toEqual([false, true]);
+  });
+
+  describe("a program refuses to pause or resume a download", () => {
+    const withStatus = (status: DownloadItem["status"]): ProgramSnapshot => ({
+      ...SNAP,
+      items: [{ key: "k1", name: "a", status, sizeBytes: 1, doneBytes: 1, speedBps: 0, etaSeconds: null, error: "" }],
+    });
+    const refusing = async (
+      kind: "pause" | "resume",
+      status: DownloadItem["status"],
+      err: Error = new ProtocolError("not possible"),
+    ): Promise<ProgramDriver & { polls: number }> => {
+      const driver = makeDriver(() => Promise.resolve(withStatus(status)));
+      driver.command = (): Promise<void> => Promise.reject(err);
+      const r = new ProgramRunner("fake-a", driver, makeTree(), makeDeps(new ManualClock()), 10_000, vi.fn());
+      await r.pollNow();
+      await r.command({ kind, key: "k1" });
+      return driver;
+    };
+
+    it("is no failure when it stands or runs already, as the program's next answer says", async () => {
+      for (const status of ["paused", "completed", "failed"] as const) {
+        expect((await refusing("pause", status)).polls).toBe(2);
+      }
+      for (const status of ["downloading", "waiting", "queued", "seeding", "completed"] as const) {
+        expect((await refusing("resume", status)).polls).toBe(2);
+      }
+    });
+
+    it("is a failure when the download does not do what the user asked", async () => {
+      await expect(refusing("pause", "downloading")).rejects.toThrow("not possible");
+      await expect(refusing("pause", "postprocessing")).rejects.toThrow("not possible");
+      await expect(refusing("resume", "paused")).rejects.toThrow("not possible");
+      await expect(refusing("resume", "failed")).rejects.toThrow("not possible");
+    });
+
+    it("stays a failure when the program was not reached", async () => {
+      await expect(refusing("pause", "paused", new UnreachableError("gone"))).rejects.toThrow("gone");
+    });
+
+    it("stays a failure for a download the program does not list and for every other command", async () => {
+      const driver = makeDriver(() => Promise.resolve(withStatus("paused")));
+      driver.command = (): Promise<void> => Promise.reject(new ProtocolError("not possible"));
+      const r = new ProgramRunner("fake-a", driver, makeTree(), makeDeps(new ManualClock()), 10_000, vi.fn());
+      await r.pollNow();
+      await expect(r.command({ kind: "pause", key: "other" })).rejects.toThrow("not possible");
+      await expect(r.command({ kind: "remove", key: "k1" })).rejects.toThrow("not possible");
+    });
   });
 
   it("polls immediately after a command", async () => {

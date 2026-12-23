@@ -1,6 +1,6 @@
 import { loadFixture } from "../../../../test/helpers/fixtures";
 import { ProtocolError } from "../../core/errors";
-import { infoOf, limitBps, rawStatus, taskOf, toSnapshot, uploadLimitFields } from "./map";
+import { infoOf, isRunning, limitBps, rawStatus, taskOf, toSnapshot, uploadLimitFields } from "./map";
 
 /** The live list of DSM 7.2.2: dbid_1 a magnet loading, dbid_2 a finished HTTP task. */
 const live = (): Record<string, unknown>[] =>
@@ -33,6 +33,28 @@ describe("Download Station map", () => {
     expect(rawStatus(done)).toBe("paused:done");
     const magnet = taskOf({ ...live()[0], status: "paused" });
     expect(rawStatus(magnet)).toBe("paused");
+  });
+
+  it("tells a task that loads from one without a rate and a magnet without its metadata", () => {
+    const item = (over: Record<string, unknown>, down: number | null): ReturnType<typeof toSnapshot>["items"][0] => {
+      const row = { ...live()[0], ...over };
+      const task = down === null ? row : withTransfer(row, { speed_download: down, speed_upload: 7 });
+      return toSnapshot("4.1-5012", [taskOf(task)], config(), true, false, quiet).items[0];
+    };
+    expect(item({ size: 1000 }, 100).status).toBe("downloading");
+    // the recorded HTTP task's kind loads by the same rule, and a stalled one still gives back
+    expect(item({ size: 1000, type: "https" }, 0).status).toBe("waiting");
+    expect(item({ size: 1000 }, 0)).toMatchObject({ status: "waiting", speedBps: 0, uploadBps: 7 });
+    // a torrent of 0 bytes has no metadata yet (the live magnet) — a file of unknown size loads
+    expect(item({ size: 0 }, 0).status).toBe("checking");
+    expect(item({ size: 0, type: "http" }, 100).status).toBe("downloading");
+    // the pause halts it whatever it shows
+    expect(
+      [1000, 0].map(size => isRunning(taskOf(withTransfer({ ...live()[0], size }, { speed_download: 0 })))),
+    ).toEqual([true, true]);
+    // a list without `transfer` tells no rate: nothing says it stalls
+    const [task] = [{ ...live()[0], size: 1000, additional: {} }];
+    expect(rawStatus(taskOf(task))).toBe("downloading");
   });
 
   it("keeps a status that comes as a number as its raw key and refuses an entry without one", () => {
