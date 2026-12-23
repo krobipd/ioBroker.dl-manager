@@ -1,5 +1,7 @@
 # CLAUDE.md — ioBroker.dl-manager
 
+> Gemeinsame ioBroker-Wissensbasis: `../CLAUDE.md` (lokal, nicht im Git). Standards dort, Projekt-Spezifisches hier.
+
 ## Projekt
 
 **ioBroker Download Manager** — ein Adapter, eine Instanz, jedes Download-Programm, das der Katalog kennt
@@ -84,11 +86,12 @@ src/lib/core/{errors,ids,units,redact,version,status}.ts → Fehlerklassen, Kenn
 src/lib/programs/catalog.ts      → die EINZIGE Programmliste: Typ, Name, Familie, Standard-Port/-Pfad, Anmeldeart → needsOf,
                                    baseUrl; liest der Kern, jeder Client, die Duplikatprüfung und die Dialoge
 src/lib/programs/registry.ts     → Katalog + Treiber (DRIVERS) → PROGRAMS, findProgram
+src/lib/programs/retry-extra.ts  → der Knopf `retry` der beiden Usenet-Programme SABnzbd und NZBGet
 src/lib/programs/<typ>/          → client.ts (Transport + Anmeldung), map.ts (Rohantwort → Modell, Status-Tabelle),
                                    driver.ts (Fähigkeiten, Extras, Befehle)
-src/lib/{enum-carry,datapoint-move,known-objects,object-removal,adapter-fake,err-text,native-key-migration,data-file,dm-log,start-failure}.ts → Kopien aus .consistency-master (byte-gleich);
+src/lib/{enum-carry,datapoint-move,known-objects,object-removal,adapter-fake,err-text,native-key-migration,data-file,dm-log,start-failure,log-once,actionable-problems}.ts → Kopien aus .consistency-master (byte-gleich);
                                    jeder Zugriff auf den Datenordner (`programs.json`, `call-budget.json`) über data-file.ts
-src/lib/{actionable-problems,device-icons,i18n}.ts → Flotten-Muster
+src/lib/{device-icons,i18n}.ts   → eigene Dateien nach Flotten-Muster
 src/lib/api-limits.{json,ts}     → Limits jeder Gegenstelle (lokale Programme `network: "private"`: pyLoads 100/min je Host;
                                    My.JDownloader: eigener Deckel je Konto); liegt in src/, im Paket über `files`; das
                                    Aufrufbudget und die pyLoad-429-Meldung lesen ihre Zahlen daraus
@@ -97,39 +100,42 @@ admin/jsonConfig.json, admin/icons/*.svg → Einstellungsseite (Gerätemanager +
 
 ## Design-Entscheidungen
 
-1. **Ein Adapter, eine Instanz, alle Programme** — mehrere Gegenstellen sind Geräte in derselben Instanz.
-2. **Jeder Download ist ein eigener Kanal** — keine JSON-Liste, Nutzer bauen mit Blockly.
-3. **Ein Download ist die Einheit, die der Nutzer hinzugefügt hat** — JD-/pyLoad-Paket, Torrent, NZB-Auftrag, oberste aria2-GID.
-4. **Eine Statusliste für alle Programme** — queued, downloading, waiting, paused, checking, postprocessing, seeding, completed, failed.
-5. **Ein unbekannter Rohstatus wird `queued`** — mit Debug-Zeile samt Rohwert; der Vertragstest verlangt beides.
-6. **Datenpunkte nur, wo das Programm sie liefert** — Fähigkeiten je Treiber entscheiden, keine Platzhalter.
-7. **Welche Downloads einen Kanal bekommen, entscheiden zwei Einstellungen je Instanz** — `treeScope` (`all` / `withoutCompleted` / `unfinished`, `failed` bleibt immer) und `maxDownloads` je Programm (0–1000, 0 = alle, Vorgabe 100; Rang laufend → fehlgeschlagen → pausiert/wartend → Warteschlange → seedend → fertig, je Rang die neuesten zuerst); Summen zählen immer alles; bei 0 oder über 200 warnt die Einstellungsseite, und zeigt ein Programm zur Laufzeit über 200 Downloads im Baum, warnt das Log einmal je Programm und Start (D-06).
-8. **Nach einem Anmeldefehler wird das Programm nicht mehr gefragt** — bis zur nächsten Konfigurationsänderung (IP-Sperren).
-9. **Passwort und API-Schlüssel liegen mit `encrypt()` verschlüsselt im Programm-Speicher (`store.ts`), versiegelt vom Flotten-Master `data-file.ts` (`secrets`, Werkzeug-Runde 174)** — eine Zeile von 0.3.0–0.4.x (`encrypted`) wird einmal mit `decrypt()` geöffnet und dem Master im Klartext gegeben, eine Zeile ohne `encrypted` (bis 0.2.0) hält sie wie eingetippt; ein versiegeltes Geheimnis, das sich nicht entschlüsseln lässt, beendet den Start (Code 6); nie `encryptedNative`-Punkt-Schlüssel (Prüfbot W1093/W1103).
-10. **Ob `remove` auch die Dateien löscht, entscheidet der Schalter `deleteFiles` — allgemein in den Einstellungen, sonst je Karte eines Programms mit `deletesFiles` im Katalog, Vorgabe aus (D-04)** — ein Download hat den Datenpunkt `remove` nur, solange sein Treiber das Entfernen bei seinem Zustand und dieser Schalterstellung so ausführt (`removable`, D-13); sonst fehlt er und kommt wieder, sobald es geht (fertig geworden, umgeschaltet).
+_Je Nummer ein Regel-Satz; Beleg, Messung und Verlauf stehen in `.claude/dev-history.md`. Was krobi als Grundentscheidung
+abgenommen hat, steht nur im versiegelten Block darunter. Code und Recherche verweisen auf die Nummern: Sie bleiben._
+
+1. Versiegelt: D-01.
+2. Versiegelt: D-02.
+3. Versiegelt: K1.
+4. Versiegelt: K2.
+5. Versiegelt: K3.
+6. Versiegelt: K4.
+7. **`treeScope` (`all` / `withoutCompleted` / `unfinished`) und `maxDownloads` (0 = alle) setzen D-06 um** — Auswahl und Rang stehen allein in `visibility.ts`.
+8. Versiegelt: K5.
+9. **Passwort und API-Schlüssel versiegelt der Flotten-Master `data-file.ts` (`secrets`), nie `encryptedNative`-Punkt-Schlüssel (Prüfbot W1093/W1103)** — ein Geheimnis, das sich nicht entschlüsseln lässt, beendet den Start (Code 6); Zeilen von 0.3.0–0.4.x (`encrypted`, einmal mit `decrypt()` geöffnet) und bis 0.2.0 (wie eingetippt) liest `store.ts` weiter.
+10. **Ein Download hat den Datenpunkt `remove` nur, solange sein Treiber ihn so entfernen kann, wie der Schalter `deleteFiles` es verlangt (`removable`; D-04, D-13)** — der Schalter steht allgemein in den Einstellungen, sonst je Karte eines Programms mit `deletesFiles` im Katalog; ändern sich Zustand oder Schalter, kommt der Datenpunkt wieder.
 11. **JDownloader über My.JDownloader ist ein eigener Programmtyp** (`jdownloader-cloud`) mit demselben Treiber und zweitem Transport, höchstens alle 30 s, ohne Push.
-12. **Fehlt dem Programm eine Programm-Pause, wird sie nachgebildet** (jedes Programm außer JDownloader, Deluge, SABnzbd, NZBGet, pyLoad und qBittorrent ≥ 5.3) — nur Laufende anhalten, genau diese fortsetzen, Stand übersteht den Neustart; solange sie hält, startet wie bei einer eigenen Pause nichts: was während der Pause dazukommt (vom Adapter, vom Nutzer, von anderer Software) hält die nächste Abfrage an, ein einzeln fortgesetzter Download läuft mit den anderen los (krobi 2026-12-23 11:44); startet der Nutzer einen gehaltenen im Programm selbst, endet sie.
+12. **Während der nachgebildeten Pause (K4; jedes Programm außer JDownloader, Deluge, SABnzbd, NZBGet, pyLoad und qBittorrent ≥ 5.3) startet nichts, wie bei einer eigenen (krobi 2026-12-23 11:44, 12:49)** — was dazukommt (vom Adapter, vom Nutzer, von anderer Software), hält die nächste Abfrage an, ein einzeln fortgesetzter Download läuft mit den anderen los; startet der Nutzer einen gehaltenen im Programm selbst, endet sie.
 13. **Ein Gerät und ein Datenpunkt ziehen nur über den Flotten-Master `datapoint-move.ts` um (`moveDatapoints`, beim Start `resumeMoves`; Werkzeug-Runde 189)** — eine gelöschte Zeile nimmt ihr Gerät mit, eine ausgeschaltete behält es offline.
-14. **Die Programme richtet der Gerätemanager ein (dm-utils, Karten wie yamaha) und sie liegen in `programs.json` im Datenordner der Instanz (`common.dataFolder`, Teil jeder ioBroker-Sicherung), nie im Instanzobjekt und nicht im Objektbaum** — jede Kartenänderung wird gespeichert und live übernommen (`ProgramManager.apply`), die Instanz startet nicht neu und die Einstellungsseite kann keine Programmliste zurückschreiben; je Programm ein Dialog nur mit dessen Feldern aus `catalog.ts`; Radio-Beschriftungen sind einfache Zeichenketten (`tText`), weil json-configs Radio-Zweig `label` roh rendert.
-15. **Beliebig viele Einträge je Programm, doppelt ist dasselbe Programm** — gleiche Adresse (Host, tatsächlicher Port und Pfad, ohne Schema) oder gleiches My.JDownloader-Konto samt Instanz; der Dialog weist es ab, der Adapter fragt die zweite Zeile nicht (`same program as <id>`).
-16. **Die Geräte-ID vergibt der Adapter einmal beim Hinzufügen nach dem Schema yamaha/govee/homeconnect: `<programm>-<stück>` ohne Zugangsweg** — My.JDownloader die letzten 4 Zeichen der Konto-Id (belegt → ganze Id → Zähler), lokal der Rechner aus der Adresse (belegt → Port → Zähler, `localhost` = ioBroker-Host); gespeichert in der Zeile, nie neu berechnet, Marke `native.idScheme = 3`; der Name ist nur Anzeigename, ein ID-Feld gibt es nicht; die Karte zeigt die ID in den Details.
+14. **Eine Kartenänderung wird in `programs.json` gespeichert und live übernommen (`ProgramManager.apply`; D-07, D-11)** — die Instanz startet nicht neu, und weil die Programme nie im Instanzobjekt stehen, kann die Einstellungsseite keine Programmliste zurückschreiben.
+15. **Doppelt ist dieselbe Adresse (Host, tatsächlicher Port und Pfad, ohne Schema) oder dasselbe My.JDownloader-Konto samt Instanz (D-07)** — der Dialog weist es ab, der Adapter fragt die zweite Zeile nicht (`same program as <id>`); eine ausgeschaltete Zeile fragt nichts und zählt nicht.
+16. **Die Geräte-ID `<programm>-<stück>` vergibt der Adapter einmal beim Hinzufügen und rechnet sie nie neu (`native.idScheme = 3`)** — My.JDownloader die letzten 4 Zeichen der Konto-Id, lokal der Rechner aus der Adresse, belegt → nächste Stufe (`device-id.ts`); der Name ist nur Anzeigename, ein ID-Feld gibt es nicht.
 17. **Ein Wertespeicher (`KnownStates`)** — jeder Zustand im Speicher verglichen und auch dort gelesen (Karte, Baum), nie einzeln aus der Datenbank; ein fremder Schreibvorgang (ack:false) und ein gelöschtes Objekt lassen ihn vergessen; abonniert wird vor dem Start.
 18. **Eine Karte warnt nur bei einem echten Fehler** — eine Zeile, die nicht laufen kann, mit ihrem Problem (ihr `error` sagt `Unknown`), sonst mit dem Text des Programms; `Unknown` und leer zeichnen kein Warndreieck (dm-gui zeigt jeden Text).
-19. **Ein Gerätemanager-Dialog sperrt OK über `applyDisabledRule` aus allen Feldprüfungen (`applyRuleOf`)** — `validatorNoSaveOnError` und `validatorErrorText` wirken dort nicht; eine belegte Adresse erklärt ein Warnkasten im Dialog; kein Feld-Ausdruck enthält das Wort `return` (json-config läuft ihn sonst ohne eigenes `return`), eingebettete Werte gehen durch `literal()`.
-20. **Eine Karte zeigt, sie steuert nichts** — kein `controls`-Schalter (krobi: die Admin braucht keine Steuerung); der Datenpunkt `paused` bleibt.
-21. **Die vier „zuletzt“-Werte stehen im Kanal `last`** (`last.finished`, `last.finishedTime`, `last.failed`, `last.failedTime`) unter jedem Programm und unter `summary`; bis 0.2.0 flach, der Start zieht sie einmal um.
+19. **Ein Gerätemanager-Dialog sperrt OK über `applyDisabledRule` aus allen Feldprüfungen (`applyRuleOf`)** — `validatorNoSaveOnError` und `validatorErrorText` wirken dort nicht; kein Feld-Ausdruck enthält das Wort `return` (json-config läuft ihn sonst ohne eigenes `return`), eingebettete Werte gehen durch `literal()`, Radio-Beschriftungen sind einfache Zeichenketten (`tText`), weil json-config sie roh zeigt.
+20. Versiegelt: D-08.
+21. **Die vier Werte aus D-09 heißen `last.finished`, `last.finishedTime`, `last.failed`, `last.failedTime`** — bis 0.2.0 flach, der Start zieht sie einmal um.
 22. **My.JDownloader wird über die gespeicherte Konto-Id verbunden, der Name ist nur Rückfall für eine Zeile ohne Id** — eine Zeile aus 0.2.0 behält ihre alte ID (`idPending`), bis die erste Verbindung die Id nennt, dann zieht das Gerät live um.
-23. **Eine Kartenänderung meldet ihr Ergebnis genau einmal auf info, der Start eine Sammelzeile, sonst ist ein Ausfall ein Zustand (debug)** — antwortet (Produkt + Version), nicht erreichbar, ausgeschaltet oder gelöscht (mit Datenpunktzahl); dieselbe Warnung höchstens einmal je Stunde und Programm, auch über eine gute Abfrage hinweg; die Anmelde-Warnung nennt, was die Karte trägt (`login-hint.ts`); was der Baum aus dem Objektbaum nimmt, steht nur nach dem Start auf info; die Aufzeichnung kommt in keiner eigenen Zeile vor — nur in der Bilanzzeile des Flotten-Masters `object-removal.ts` (behaltene Datenpunkte samt Instanzen, Werkzeug-Runde 185).
+23. **Auf info steht das Ergebnis einer Kartenänderung genau einmal und beim Start eine Sammelzeile, sonst ist ein Ausfall ein Zustand (debug)** — dieselbe Warnung höchstens einmal je Stunde und Programm, auch über eine gute Abfrage hinweg; die Anmelde-Warnung nennt, was die Karte trägt (`login-hint.ts`); was der Baum entfernt, steht nur nach dem Start auf info; die Aufzeichnung kommt nur in der Bilanzzeile von `object-removal.ts` vor.
 24. **Programmzeilen ändern sich nur über `updateRows`** — frisch lesen, ändern, speichern und übernehmen in einem Schritt nacheinander; ein Dialog, dessen Karte sich inzwischen geändert hat oder weg ist, speichert nichts und sagt es.
 25. **HTTP 502, 503 und 504 heißen „nicht erreichbar“** — ein Reverse-Proxy vor einem Programm, das nicht läuft; 500 entscheidet jeder Client selbst (JDownloader meldet damit eigene Fehler).
-26. **Ein neuer Link in einem pausierten Programm: die Instanz-Einstellung `addResumes` entscheidet, für alle Programme gleich (krobi 2026-10-22 22:24 zu K8: „… besser in der admin …, wo der user dieses verhalten einstellen kann“)** — Vorgabe aus: die Pause hält, der Link wartet; JDownloader startet bei jedem Link in der Downloadliste von selbst (`LinkgrabberAutoStartEnabled`, ab Werk an, per API nicht abschaltbar, auch `moveToDownloadlist`; gemessen 2026-10-01), deshalb hält ihn sein Treiber sofort wieder an, wie er war (stop bzw. pause). An: der Manager schickt vor dem `add` ein `resumeAll`, wenn das Programm `globalPause` kann und die letzte Abfrage es pausiert las.
-27. **Ein Ausfall zeigt sich nur an der Erreichbarkeit (krobi 2026-10-06 17:55, Flotten-Suite „counterpart gone and back“)** — ein nicht erreichbares Programm setzt nur `online` und die drei Erreichbarkeits-Werte unter `info`, `error`, Downloads und Summen behalten ihre letzten Werte (die Summen zählen den letzten Schnappschuss jedes Programms); ein Fehlschlag schreibt nur die Erreichbarkeit, ein unbestätigtes `summary.pauseAll` bleibt unbestätigt; nur Stopp und Start (für einen Absturz, `idleSummary`) setzen die Summen auf nichts.
+26. **Ob ein neuer Link die Pause eines Programms beendet, entscheidet die Instanz-Einstellung `addResumes`, für alle Programme gleich (krobi 2026-10-22 22:24: eine Einstellung, keine Grundentscheidung; K8 steht im Register unter `struck`)** — Vorgabe aus: die Pause hält, der Link wartet; an: der Manager schickt vor dem `add` ein `resumeAll`. JDownloader startet bei jedem Link von selbst (per API nicht abschaltbar), deshalb hält ihn sein Treiber sofort wieder an, wie er war.
+27. **Ein Ausfall zeigt sich nur an der Erreichbarkeit (krobi 2026-10-06 17:55)** — ein nicht erreichbares Programm setzt nur `online` und die drei Erreichbarkeits-Werte unter `info`, alles andere behält seinen letzten Wert, auch in den Summen, und ein unbestätigtes `summary.pauseAll` bleibt unbestätigt; nur Stopp und Start setzen die Summen auf nichts (`idleSummary`).
 28. **Eine Antwort, die ihre Form verloren hat, wird ganz abgelehnt (Flotten-Suite C26b)** — Download-Listen und ihre Kennungen gehen durch `answer.ts`, die Kennungsart (Text oder Zahl) legt jeder Treiber fest; eine leere Version behält die letzte; nur ein ausdrückliches Nein des Programms ist eine abgelehnte Anmeldung.
 29. **Ein 429 ist ein Ratenlimit (Flotten-Suite D21)** — der HTTP-Client fragt das Programm bis zum Ende von `retry-after` nicht mehr (Sekunden oder HTTP-Datum, ohne 60 s, höchstens 1 h); Fehlschläge in Folge verdoppeln den Abstand bis 120 s, ein länger eingestelltes Intervall bleibt.
 30. **Jeder Datenpunkt eines Downloads beginnt mit dem Namen des Downloads (Flottenregel D19, `same-name`)** — `tNameOf` in `i18n.ts`, geschrieben von `writeItemStates` (`tree.ts`); benennt das Programm den Download um, ziehen Kanal und Datenpunkte mit; die Datenpunkte des Programms behalten ihren eigenen Namen.
-31. **Jeder Aufruf an eine Gegenstelle wartet auf seinen Platz in den Fenstern, die `api-limits.json` für sie deklariert (Flotten-Suiten „stays within every limit it declares“ und „every limit holds when it is pressed“, Werkzeug-Runde 171)** — auch der WebSocket-Handshake von aria2; ein beantworteter Aufruf hält den Platz bis ein Fenster nach der Antwort, einer ohne Antwort ab dem Senden (gestempelt nach dem Transportaufruf), die Fenster kommen aus der geladenen Deklaration und die Plätze überdauern einen Neustart.
+31. **Jeder Aufruf an eine Gegenstelle, auch aria2s WebSocket-Handshake, wartet auf seinen Platz in den Fenstern aus `api-limits.json`** — wie lange ein Aufruf den Platz hält, steht in `call-budget.ts`; die Plätze überdauern einen Neustart.
 32. **Ein µTorrent ohne `getversion` wird auch nach einem Fehlschlag nicht wieder danach gefragt** (nicht wieder: zurücksetzen — der Build fragte dann bei jeder Abfrage).
-33. **Während der Prüfung stehen die geprüften Bytes in `downloaded` und `progress`, bei rqbit und Tribler wie bei qBittorrent** (gemessen an rqbit: sie wachsen während `initializing`, 9.1.0 von 4 auf 8 MiB).
+33. **Während der Prüfung stehen die geprüften Bytes in `downloaded` und `progress`, bei rqbit und Tribler wie bei qBittorrent.**
 34. **Ein Flood-401 direkt nach einer frischen Anmeldung ist eine abgelehnte Anmeldung** (nicht wieder: Protokollfehler — K5 sagt nicht, was eine ist, und keine Aufzeichnung zeigt dieses 401).
 35. **`speedLimit` und `uploadLimit` tragen kein `states`-Label für 0** (nicht wieder: die 0 liegt im Wertebereich, und admin machte aus dem Zahlenfeld eine Auswahl nur der Zustandswerte).
 36. **Ein ladender Download ohne Tempo-Feld zählt mit 0 B/s** (Flood, Download Station; keine Aufzeichnung hat einen ohne).
@@ -193,7 +199,8 @@ krobi's decisions for this adapter. The register with his verbatim words lives i
   Speicher, Löschen über `deleteMoved`, Wiederaufnahme vor dem Lesen, Umzug auf ein Manifest-Objekt).
 - **Fixtures** `test/fixtures/<typ>/<version>/<zustand>/*.json` — aufgezeichnet von `live-programs.yml` (Container je
   Programm und Version, `test/live/record.mjs`), maskiert und importiert mit `test/live/import.mjs` (`--state <zustand>`
-  nimmt nur diesen Zustand). Tempo belegt nur ein Zustand mit Verkehr: `transfer` — der Recorder schreibt ihn in einer
+  nimmt nur diesen Zustand). Eine neue Programmversion bekommt ihren eigenen Ordner; wer eine Aufzeichnung ERSETZT, die der
+  Hook spielt, erzeugt Inventar und `unit-values.json` neu (neue Kennungen und Zahlen). Tempo belegt nur ein Zustand mit Verkehr: `transfer` — der Recorder schreibt ihn in einer
   Warteschleife, bis die AUFGEZEICHNETE Antwort jedes Tempo, das der Hook spielt, mit mindestens `TRANSFER_MIN` trägt; den
   Upload liefert der Peer-Sidecar `peer()` aus `test/live/lib.mjs` (aria2c lädt `check` über den Tracker des
   Seed-Servers), `TRANSFER_LIMIT_DOWN` hält `big` so lange am Laden. Was ein Programm dafür braucht, steht im Kopf seines
