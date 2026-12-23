@@ -1,0 +1,16 @@
+{
+  "_source": {
+    "program": "flood",
+    "version": "4.20.1-deluge",
+    "request": "GET /api/torrents (cookie jwt=not-a-token)",
+    "recordedAt": "2026-12-23T11:43:00.853Z"
+  },
+  "status": 401,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "code": "FLOOD_UNAUTHORIZED",
+    "message": "Unauthorized"
+  }
+}

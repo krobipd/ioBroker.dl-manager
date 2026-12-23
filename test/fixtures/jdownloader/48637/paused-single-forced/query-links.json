@@ -1,0 +1,140 @@
+{
+  "_source": {
+    "program": "jdownloader",
+    "version": "48637",
+    "request": "POST {\"apiVer\":1,\"url\":\"/downloadsV2/queryLinks\",\"params\":[{\"addedDate\":true,\"advancedStatus\":true,\"bytesLoaded\":true,\"bytesTotal\":true,\"comment\":true,\"enabled\":true,\"eta\":true,\"extractionStatus\":true,\"finished\":true,\"finishedDate\":true,\"host\":true,\"jobUUID\":true,\"priority\":true,\"running\":true,\"skipped\":true,\"speed\":true,\"status\":true,\"url\":true,\"maxResults\":-1,\"startAt\":0}],\"rid\":273}",
+    "recordedAt": "2026-12-23T12:03:20.275Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": [
+      {
+        "addedDate": 1798027296329,
+        "statusIconKey": "true",
+        "finished": true,
+        "packageUUID": 1798027312304,
+        "uuid": 1798027297288,
+        "speed": 0,
+        "url": "http://seed:8080/small.bin",
+        "enabled": true,
+        "bytesLoaded": 2097152,
+        "jobUUID": 1798027296327,
+        "advancedStatus": {
+          "FinalLinkState": {
+            "iconKey": "true",
+            "label": "Finished",
+            "id": "FINISHED"
+          },
+          "AvailableStatus": {
+            "iconKey": "true",
+            "label": "Online",
+            "id": "TRUE"
+          }
+        },
+        "host": "http links",
+        "name": "small.bin",
+        "bytesTotal": 2097152,
+        "finishedDate": 1798027314391,
+        "status": "Finished"
+      },
+      {
+        "addedDate": 1798027312508,
+        "statusIconKey": "false",
+        "packageUUID": 1798027342744,
+        "uuid": 1798027312554,
+        "speed": 0,
+        "url": "http://seed:8080/missing.bin",
+        "enabled": true,
+        "bytesLoaded": 0,
+        "jobUUID": 1798027312507,
+        "advancedStatus": {
+          "FinalLinkState": {
+            "iconKey": "false",
+            "label": "File not found",
+            "id": "OFFLINE"
+          },
+          "AvailableStatus": {
+            "iconKey": "error",
+            "label": "Offline",
+            "id": "FALSE"
+          }
+        },
+        "host": "http links",
+        "name": "missing.bin",
+        "bytesTotal": 0,
+        "status": "File not found"
+      },
+      {
+        "addedDate": 1798027342772,
+        "statusIconKey": "true",
+        "finished": true,
+        "packageUUID": 1798027357975,
+        "uuid": 1798027342972,
+        "speed": 0,
+        "url": "http://seed:8080/big.bin",
+        "enabled": true,
+        "bytesLoaded": 33554432,
+        "jobUUID": 1798027342772,
+        "advancedStatus": {
+          "FinalLinkState": {
+            "iconKey": "true",
+            "label": "Finished",
+            "id": "FINISHED"
+          },
+          "AvailableStatus": {
+            "iconKey": "true",
+            "label": "Online",
+            "id": "TRUE"
+          }
+        },
+        "host": "http links",
+        "name": "big.bin",
+        "bytesTotal": 33554432,
+        "finishedDate": 1798027396595,
+        "status": "Finished"
+      },
+      {
+        "bytesLoaded": 0,
+        "addedDate": 1798027358388,
+        "jobUUID": 1798027358388,
+        "advancedStatus": {
+          "AvailableStatus": {
+            "iconKey": "true",
+            "label": "Online",
+            "id": "TRUE"
+          }
+        },
+        "host": "http links",
+        "name": "queued.bin",
+        "packageUUID": 1798027373418,
+        "uuid": 1798027358414,
+        "bytesTotal": 4194304,
+        "speed": 0,
+        "url": "http://seed:8080/queued.bin",
+        "enabled": true
+      },
+      {
+        "bytesLoaded": 0,
+        "addedDate": 1798027373512,
+        "jobUUID": 1798027373512,
+        "advancedStatus": {
+          "AvailableStatus": {
+            "iconKey": "true",
+            "label": "Online",
+            "id": "TRUE"
+          }
+        },
+        "host": "http links",
+        "name": "stopped.bin",
+        "packageUUID": 1798027388541,
+        "uuid": 1798027373535,
+        "bytesTotal": 4194304,
+        "speed": 0,
+        "url": "http://seed:8080/stopped.bin"
+      }
+    ]
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "_source": {
+    "program": "jdownloader",
+    "version": "48637",
+    "request": "POST {\"apiVer\":1,\"url\":\"/downloadsV2/queryPackages\",\"params\":[{\"bytesLoaded\":true,\"bytesTotal\":true,\"childCount\":true,\"comment\":true,\"enabled\":true,\"eta\":true,\"finished\":true,\"hosts\":true,\"priority\":true,\"running\":true,\"saveTo\":true,\"speed\":true,\"status\":true,\"maxResults\":-1,\"startAt\":0}],\"rid\":272}",
+    "recordedAt": "2026-12-23T12:03:20.273Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": [
+      {
+        "bytesLoaded": 2097152,
+        "saveTo": "/output/small",
+        "hosts": ["seed"],
+        "name": "small",
+        "statusIconKey": "true",
+        "finished": true,
+        "childCount": 1,
+        "uuid": 1798027312304,
+        "bytesTotal": 2097152,
+        "enabled": true,
+        "status": "Finished"
+      },
+      {
+        "bytesLoaded": 0,
+        "saveTo": "/output/missing",
+        "hosts": ["seed"],
+        "name": "missing",
+        "statusIconKey": "kc.d72ff6eb4553439d3831c20c6f4383b0",
+        "finished": true,
+        "childCount": 1,
+        "uuid": 1798027342744,
+        "bytesTotal": 0,
+        "enabled": true,
+        "status": "An Error occurred!  (seed)"
+      },
+      {
+        "bytesLoaded": 33554432,
+        "saveTo": "/output/big",
+        "hosts": ["seed"],
+        "name": "big",
+        "statusIconKey": "true",
+        "finished": true,
+        "childCount": 1,
+        "uuid": 1798027357975,
+        "bytesTotal": 33554432,
+        "enabled": true,
+        "status": "Finished"
+      },
+      {
+        "bytesLoaded": 0,
+        "saveTo": "/output/queued",
+        "hosts": ["seed"],
+        "name": "queued",
+        "childCount": 1,
+        "uuid": 1798027373418,
+        "bytesTotal": 4194304,
+        "enabled": true
+      },
+      {
+        "bytesLoaded": 0,
+        "saveTo": "/output/stopped",
+        "hosts": ["seed"],
+        "name": "stopped",
+        "childCount": 1,
+        "uuid": 1798027388541,
+        "bytesTotal": 4194304
+      }
+    ]
+  }
+}

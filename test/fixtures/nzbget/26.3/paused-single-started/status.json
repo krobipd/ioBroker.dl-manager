@@ -1,0 +1,79 @@
+{
+  "_source": {
+    "program": "nzbget",
+    "version": "26.3",
+    "request": "POST /jsonrpc {\"method\":\"status\",\"params\":[],\"id\":73}",
+    "recordedAt": "2026-12-23T12:00:03.540Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "set-cookie": "<omitted>"
+  },
+  "body": {
+    "version": "1.1",
+    "id": 73,
+    "result": {
+      "RemainingSizeLo": 48331648,
+      "RemainingSizeHi": 0,
+      "RemainingSizeMB": 46,
+      "ForcedSizeLo": 0,
+      "ForcedSizeHi": 0,
+      "ForcedSizeMB": 0,
+      "DownloadedSizeLo": 143810646,
+      "DownloadedSizeHi": 0,
+      "DownloadedSizeMB": 137,
+      "MonthSizeLo": 143821746,
+      "MonthSizeHi": 0,
+      "MonthSizeMB": 137,
+      "DaySizeLo": 143821746,
+      "DaySizeHi": 0,
+      "DaySizeMB": 137,
+      "ArticleCacheLo": 0,
+      "ArticleCacheHi": 0,
+      "ArticleCacheMB": 0,
+      "DownloadRate": 0,
+      "DownloadRateLo": 0,
+      "DownloadRateHi": 0,
+      "AverageDownloadRate": 47936882,
+      "AverageDownloadRateLo": 47936882,
+      "AverageDownloadRateHi": 0,
+      "DownloadLimit": 1048576,
+      "ThreadCount": 8,
+      "ParJobCount": 0,
+      "PostJobCount": 0,
+      "UrlCount": 0,
+      "UpTimeSec": 11,
+      "DownloadTimeSec": 3,
+      "ServerPaused": true,
+      "DownloadPaused": true,
+      "Download2Paused": true,
+      "ServerStandBy": true,
+      "PostPaused": false,
+      "ScanPaused": false,
+      "QuotaReached": false,
+      "FreeDiskSpaceLo": 1245499392,
+      "FreeDiskSpaceHi": 21,
+      "FreeDiskSpaceMB": 87203,
+      "TotalDiskSpaceLo": 374849536,
+      "TotalDiskSpaceHi": 36,
+      "TotalDiskSpaceMB": 147813,
+      "FreeInterDiskSpaceLo": 1245499392,
+      "FreeInterDiskSpaceHi": 21,
+      "FreeInterDiskSpaceMB": 87203,
+      "TotalInterDiskSpaceLo": 374849536,
+      "TotalInterDiskSpaceHi": 36,
+      "TotalInterDiskSpaceMB": 147813,
+      "ServerTime": 1798027203,
+      "ResumeTime": 0,
+      "FeedActive": false,
+      "QueueScriptCount": 0,
+      "NewsServers": [
+        {
+          "ID": 1,
+          "Active": true
+        }
+      ]
+    }
+  }
+}

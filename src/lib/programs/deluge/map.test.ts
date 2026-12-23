@@ -65,6 +65,11 @@ describe("Deluge snapshot from the recorded answers", () => {
       expect(snap("completed").items.find(i => i.name === "done.bin")?.status).toBe("completed");
       expect(snap("completed").items.find(i => i.name === "nobody-seeds-this")?.status).toBe("paused");
       expect(snap("session-paused").status.paused).toBe(true);
+      // started in the paused session, then taken out of the queue too: it waits either way
+      for (const state of ["paused-single-started", "paused-single-forced"]) {
+        expect(snap(state).status.paused).toBe(true);
+        expect(snap(state).items.find(i => i.name === "stopped.bin")?.status).toBe("paused");
+      }
     });
 
     it(`reads the limits in KiB/s from the configuration of ${version}`, () => {

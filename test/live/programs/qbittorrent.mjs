@@ -294,6 +294,16 @@ export async function record(ctx) {
       return m.server_state?.session_state === true && idle;
     });
     await snapshot("session-paused");
+    // what one download does that the user starts in the paused program itself — started, then forced where it can (K4)
+    const one = { hashes: hash("stopped") };
+    await qb.req("POST", "/api/v2/torrents/start", { form: one });
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    await snapshot("paused-single-started");
+    await qb.req("POST", "/api/v2/torrents/setForceStart", { form: { ...one, value: "true" } });
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    await snapshot("paused-single-forced");
+    await qb.req("POST", "/api/v2/torrents/setForceStart", { form: { ...one, value: "false" } });
+    await qb.req("POST", "/api/v2/torrents/stop", { form: one });
     rec.write(
       "commands",
       "resume-session",

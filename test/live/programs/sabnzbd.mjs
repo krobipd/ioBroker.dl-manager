@@ -208,6 +208,15 @@ export async function record(ctx) {
   // global pause (queue slots then read "Queued")
   w("commands", "pause", "GET /api?mode=pause", await keyed("mode=pause"));
   await snapshot("paused-global");
+  // what one download does that the user starts in the paused program itself — started, then forced where it can (K4)
+  await keyed(`mode=queue&name=resume&value=${stoppedId}`);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  await snapshot("paused-single-started");
+  await keyed(`mode=queue&name=pause&value=${stoppedId}`);
+  await keyed(`mode=queue&name=priority&value=${queuedId}&value2=2`);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  await snapshot("paused-single-forced");
+  await keyed(`mode=queue&name=priority&value=${queuedId}&value2=0`);
   w("commands", "resume", "GET /api?mode=resume", await keyed("mode=resume"));
 
   // finish the big job

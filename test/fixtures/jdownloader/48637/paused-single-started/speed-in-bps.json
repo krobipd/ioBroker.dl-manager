@@ -1,0 +1,15 @@
+{
+  "_source": {
+    "program": "jdownloader",
+    "version": "48637",
+    "request": "POST {\"apiVer\":1,\"url\":\"/downloadcontroller/getSpeedInBps\",\"params\":[],\"rid\":265}",
+    "recordedAt": "2026-12-23T12:03:15.255Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": 0
+  }
+}

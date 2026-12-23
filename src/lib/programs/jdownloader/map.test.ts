@@ -102,6 +102,15 @@ describe("JDownloader snapshot from the recorded answers (build 48637)", () => {
     expect(snap("limited").status).toMatchObject({ paused: false, speedLimitBps: 2000000 });
   });
 
+  it("holds a package resumed while the controller is stopped; forced in JDownloader itself it ends the stop", () => {
+    const started = snap("paused-single-started");
+    expect(started.status).toMatchObject({ paused: true, downloadBps: 0 });
+    expect(started.items.find(i => i.name === "big")?.status).toBe("paused");
+    const forced = snap("paused-single-forced");
+    expect(forced.status.paused).toBe(false);
+    expect(forced.items.find(i => i.name === "big")?.status).toBe("completed");
+  });
+
   it("shows what waits in the held program paused, and what still runs as it runs", () => {
     const by = Object.fromEntries(snap("paused-global").items.map(i => [i.name, i.status]));
     expect(by).toMatchObject({

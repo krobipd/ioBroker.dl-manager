@@ -282,6 +282,16 @@ export async function record(ctx) {
   // global session pause
   w("commands", "pause-session", await rpc("core.pause_session"));
   await snapshot("session-paused");
+  // what one download does that the user starts in the paused program itself — started, then forced where it can (K4); Deluge forces one by
+  // taking it out of the queue
+  await rpc("core.resume_torrent", [[hash("stopped")]]);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  await snapshot("paused-single-started");
+  await rpc("core.set_torrent_options", [[hash("stopped")], { auto_managed: false }]);
+  await rpc("core.resume_torrent", [[hash("stopped")]]);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  await snapshot("paused-single-forced");
+  await rpc("core.pause_torrent", [[hash("stopped")]]);
   w("commands", "resume-session", await rpc("core.resume_session"));
 
   // limits (KiB/s, -1 = unlimited); Deluge has no alternative speed in its core

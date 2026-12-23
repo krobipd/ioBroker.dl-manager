@@ -250,6 +250,21 @@ export async function record(_ctx) {
     60_000,
   );
   await snapshot("stopped");
+  // what one download does that the user starts in the paused program itself — started, then forced where it can (K4); the adapter's pause
+  // is this stop, its single resume the first two calls
+  await call("/downloadsV2/setEnabled", [true, [], [big.pkg]]);
+  await call("/downloadsV2/resumeLinks", [[], [big.pkg]]);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  await snapshot("paused-single-started");
+  await call("/downloadsV2/forceDownload", [[], [big.pkg]]);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  await snapshot("paused-single-forced");
+  await call("/downloadcontroller/stop");
+  await waitFor(
+    "stopped after the forced one",
+    async () => /STOPPED_STATE|IDLE/.test(String(await data("/downloadcontroller/getCurrentState"))),
+    60_000,
+  );
   // open point (api-jdownloader.md § 7.5): does an add with autostart start a stopped controller? The adapter's pauseAll
   // is /downloadcontroller/stop, and its add sends autostart: true.
   await add("probe", "probe.bin");

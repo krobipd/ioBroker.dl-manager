@@ -1,0 +1,23 @@
+{
+  "_source": {
+    "program": "pyload",
+    "version": "0.5.0",
+    "request": "GET /api/status_server",
+    "recordedAt": "2026-12-23T12:02:09.741Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "pause": true,
+    "active": 0,
+    "queue": 2,
+    "total": 4,
+    "speed": 0,
+    "download": false,
+    "reconnect": false,
+    "captcha": false,
+    "proxy": false
+  }
+}

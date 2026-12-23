@@ -44,6 +44,23 @@ describe("SABnzbd snapshot from the recorded answers", () => {
       expect(s.items.every(i => i.speedBps === null && i.etaSeconds === null)).toBe(true);
     });
 
+    it(`shows a job started in the paused program waiting and one forced past the pause loading, ${version}`, () => {
+      const read = (state: string): ReturnType<typeof toSnapshot> => {
+        const slots = (history(version, state).slots as unknown[]) ?? [];
+        const q = queue(version, state);
+        return toSnapshot(q, slots, () => undefined, userPause(q, slots, false));
+      };
+      const statuses = (state: string): Record<string, string> =>
+        Object.fromEntries(read(state).items.map(i => [i.name, i.status]));
+      expect(read("paused-single-forced").status.paused).toBe(true);
+      expect(statuses("paused-single-started")).toMatchObject({ big: "paused", queued: "paused", stopped: "paused" });
+      expect(statuses("paused-single-forced")).toMatchObject({
+        big: "paused",
+        queued: "downloading",
+        stopped: "paused",
+      });
+    });
+
     it(`shows every slot paused while the queue is paused, ${version}`, () => {
       const s = snap("paused-global");
       expect(s.status.paused).toBe(true);

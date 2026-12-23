@@ -1,0 +1,13 @@
+{
+  "_source": {
+    "program": "pyload",
+    "version": "0.5.0",
+    "request": "GET /api/free_space",
+    "recordedAt": "2026-12-23T12:02:09.752Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": 91186716672
+}

@@ -127,6 +127,10 @@ export async function record(_ctx) {
   await snapshot("aborted");
   w("commands", "pause-server", "POST /api/pause_server", await post("pause_server", {}));
   await snapshot("paused-global");
+  // what one download does that the user starts in the paused program itself — started, then forced where it can (K4); pyLoad knows no force
+  await post("restart_file", { file_id: bigFid });
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  await snapshot("paused-single-started");
   w("commands", "unpause-server", "POST /api/unpause_server", await post("unpause_server", {}));
   w("commands", "restart-file", "POST /api/restart_file", await post("restart_file", { file_id: bigFid }));
 

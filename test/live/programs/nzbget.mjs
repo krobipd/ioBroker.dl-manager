@@ -204,6 +204,15 @@ export async function record(ctx) {
   // global pause
   w("commands", "pausedownload", await rpc("pausedownload"));
   await snapshot("paused-global");
+  // what one download does that the user starts in the paused program itself — started, then forced where it can (K4)
+  await rpc("editqueue", ["GroupResume", "", [stoppedId]]);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  await snapshot("paused-single-started");
+  await rpc("editqueue", ["GroupPause", "", [stoppedId]]);
+  await rpc("editqueue", ["GroupSetPriority", "900", [queuedId]]);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  await snapshot("paused-single-forced");
+  await rpc("editqueue", ["GroupSetPriority", "0", [queuedId]]);
   w("commands", "resumedownload", await rpc("resumedownload"));
 
   // finish the big job

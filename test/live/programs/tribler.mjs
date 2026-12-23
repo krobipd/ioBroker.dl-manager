@@ -1,7 +1,7 @@
 // Tribler in the container recorder: the official image (ghcr.io/tribler/tribler — Ubuntu with the release's .deb, run
 // as root), headless, started in two steps by tribler-start.sh. Routes from src/tribler/core/libtorrent/restapi/
 // downloads_endpoint.py, core/restapi/settings_endpoint.py and core/versioning/restapi/versioning_endpoint.py (v8.0.7,
-// v8.4.3). The downloads come from the seed server's web seed (libtorrent reads BEP 19). Every add of the recorder asks
+// v8.4.2). The downloads come from the seed server's web seed (libtorrent reads BEP 19). Every add of the recorder asks
 // for 0 hops: the container has no Internet and no Tribler peer to build an anonymous circuit with — except one add in
 // the driver's shape ({uri} alone), which shows what a default installation's tunnel settings make of it. 8.0.7 only
 // ever switches safe seeding on (downloads_endpoint.py create_dconfig_from_params), so the default — on — stays: its

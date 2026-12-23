@@ -1,0 +1,13 @@
+{
+  "_source": {
+    "program": "flood",
+    "version": "4.20.1-deluge",
+    "request": "POST /api/torrents/start {hashes: <the stopped ones>}",
+    "recordedAt": "2026-12-23T11:43:38.854Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": ""
+}

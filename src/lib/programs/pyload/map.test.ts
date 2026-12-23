@@ -72,6 +72,12 @@ describe("pyLoad snapshot from the recorded answers (0.5.0b3.dev101)", () => {
     expect(snap("finished").items.every(i => i.status === "completed" || i.name === "missing")).toBe(true);
   });
 
+  it("holds a file restarted while the server is paused", () => {
+    const s = snap("paused-single-started");
+    expect(s.status.paused).toBe(true);
+    expect(s.items.find(i => i.name === "big")?.status).toBe("paused");
+  });
+
   it("shows what waits on the paused server paused, and what still runs as it runs", () => {
     const file = (fid: number, status: number): unknown => ({ pid: fid, name: `p${fid}`, links: [{ fid, status }] });
     const statuses = (pause: boolean): string[] =>

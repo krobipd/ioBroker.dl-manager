@@ -1,0 +1,15 @@
+{
+  "_source": {
+    "program": "jdownloader",
+    "version": "48637",
+    "request": "POST {\"apiVer\":1,\"url\":\"/downloadcontroller/getCurrentState\",\"params\":[],\"rid\":264}",
+    "recordedAt": "2026-12-23T12:03:15.253Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": "STOPPED_STATE"
+  }
+}

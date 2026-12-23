@@ -1,0 +1,97 @@
+{
+  "_source": {
+    "program": "sabnzbd",
+    "version": "4.5.5",
+    "request": "GET /api?mode=status&skip_dashboard=1&apikey=<api-key>",
+    "recordedAt": "2026-12-23T12:00:08.193Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json;charset=UTF-8"
+  },
+  "body": {
+    "status": {
+      "uptime": "0m",
+      "color_scheme": "Auto",
+      "confighelpuri": "https://sabnzbd.org/wiki/configuration/4.5/",
+      "pid": 157,
+      "active_lang": "en",
+      "rtl": false,
+      "my_lcldata": "/config",
+      "my_home": "/config",
+      "webdir": "/app/sabnzbd/interfaces/Glitter/templates",
+      "url_base": "",
+      "windows": false,
+      "macos": false,
+      "power_options": false,
+      "pp_pause_event": false,
+      "apikey": "<secret>",
+      "new_release": null,
+      "new_rel_url": null,
+      "version": "4.5.5",
+      "paused": true,
+      "pause_int": "0",
+      "paused_all": false,
+      "diskspace1": "84.94",
+      "diskspace2": "84.94",
+      "diskspace1_norm": "84.9 G",
+      "diskspace2_norm": "84.9 G",
+      "diskspacetotal1": "144.35",
+      "diskspacetotal2": "144.35",
+      "speedlimit": "100",
+      "speedlimit_abs": "1048576",
+      "have_warnings": "2",
+      "finishaction": null,
+      "quota": "0 B",
+      "have_quota": false,
+      "left_quota": "0 B",
+      "cache_art": "4",
+      "cache_size": "1.9 MB",
+      "logfile": "/config/logs/sabnzbd.log",
+      "weblogfile": null,
+      "loglevel": "1",
+      "folders": [],
+      "configfn": "/config/sabnzbd.ini",
+      "warnings": [
+        {
+          "type": "WARNING",
+          "text": "API key missing, please enter the API key from Config->General into your 3rd party program: ::ffff:192.0.2.10 [node]",
+          "time": 1798027193,
+          "origin": "interface.py414"
+        },
+        {
+          "type": "WARNING",
+          "text": "API key incorrect, Use the API key from Config->General in your 3rd party program: ::ffff:192.0.2.10 [node]",
+          "time": 1798027193,
+          "origin": "interface.py414"
+        }
+      ],
+      "delayed_assembler": 0,
+      "loadavg": "2.10 | 0.68 | 0.24 | V=132M R=78M",
+      "pystone": 0,
+      "downloaddir": "/downloads/incomplete",
+      "downloaddirspeed": 0,
+      "completedir": "/downloads/complete",
+      "completedirspeed": 0,
+      "internetbandwidth": 0,
+      "servers": [
+        {
+          "servername": "nserv",
+          "serveractive": true,
+          "serveractiveconn": 2,
+          "servertotalconn": 2,
+          "serverconnections": [],
+          "serverssl": 0,
+          "serversslinfo": "",
+          "serveripaddress": "192.0.2.11",
+          "servercanonname": "nserv",
+          "serverwarning": "",
+          "servererror": "",
+          "serverpriority": 0,
+          "serveroptional": 0,
+          "serverbps": "0"
+        }
+      ]
+    }
+  }
+}

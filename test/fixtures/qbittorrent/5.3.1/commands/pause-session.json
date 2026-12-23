@@ -1,0 +1,11 @@
+{
+  "_source": {
+    "program": "qbittorrent",
+    "version": "5.3.1",
+    "request": "POST /api/v2/transfer/pauseSession",
+    "recordedAt": "2026-12-23T12:00:29.990Z"
+  },
+  "status": 204,
+  "headers": {},
+  "body": ""
+}
