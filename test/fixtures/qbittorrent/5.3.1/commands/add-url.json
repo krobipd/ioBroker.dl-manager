@@ -1,0 +1,18 @@
+{
+  "_source": {
+    "program": "qbittorrent",
+    "version": "5.3.1",
+    "request": "POST /api/v2/torrents/add (multipart urls)",
+    "recordedAt": "2026-12-23T11:21:55.284Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "added_torrent_ids": ["0123456789abcdef0123456789abcdef01234567"],
+    "failure_count": 0,
+    "pending_count": 0,
+    "success_count": 1
+  }
+}

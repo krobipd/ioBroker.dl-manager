@@ -72,6 +72,15 @@ describe("NZBGet sizes", () => {
     expect(stands).toMatchObject({ sizeBytes: 1000, doneBytes: 600 });
   });
 
+  it("knows no size and nothing loaded where NZBGet names none", () => {
+    const [none, noLeft] = items([
+      { NZBID: 1, Status: "DOWNLOADING", ...lo("PausedSize", 100) },
+      { NZBID: 2, Status: "DOWNLOADING", ...lo("FileSize", 1000), ...lo("PausedSize", 100) },
+    ]);
+    expect(none).toMatchObject({ sizeBytes: null, doneBytes: null });
+    expect(noLeft).toMatchObject({ sizeBytes: 900, doneBytes: null });
+  });
+
   it("gives a finished job what it loaded as its size, a failed one its own", () => {
     const sizes = { ...lo("FileSize", 1000), ...lo("DownloadedSize", 900) };
     const [done, over, failed] = items(

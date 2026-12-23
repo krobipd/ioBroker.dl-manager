@@ -11,6 +11,7 @@ import {
   nonNegative,
   num,
   percent,
+  ratioOf,
   round2,
   sizeOf,
   toGB,
@@ -26,6 +27,14 @@ describe("units", () => {
     expect(sizeOf("x")).toBeNull();
     expect(sizeOf(1)).toBe(1);
     expect(sizeOf("2048")).toBe(2048);
+  });
+
+  it("divides a ratio only by something loaded", () => {
+    expect(ratioOf(50, 100)).toBe(0.5);
+    expect(ratioOf(0, 100)).toBe(0);
+    expect(ratioOf(100, 0)).toBeNull();
+    expect(ratioOf(100, null)).toBeNull();
+    expect(ratioOf(null, 100)).toBeNull();
   });
 
   it("turns a limit into the program's KiB/s and back, a set limit at least 1", () => {

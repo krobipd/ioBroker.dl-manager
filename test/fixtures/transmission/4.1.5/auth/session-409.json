@@ -1,0 +1,15 @@
+{
+  "_source": {
+    "program": "transmission",
+    "version": "4.1.5",
+    "request": "POST /transmission/rpc (no session id)",
+    "recordedAt": "2026-12-23T11:23:09.553Z"
+  },
+  "status": 409,
+  "headers": {
+    "content-type": "text/html; charset=ISO-8859-1",
+    "x-transmission-rpc-version": "6.0.1",
+    "x-transmission-session-id": "<session-id>"
+  },
+  "body": "<h1>409: Conflict</h1><p>Your request had an invalid session_id header.</p><p>To fix this, follow these steps:<ol><li> When reading a response, get its X-Transmission-Session-Id header and remember it<li> Add the updated header to your outgoing requests<li> When you get this 409 error message, resend your request with the updated header</ol></p><p>This requirement has been added to help prevent <a href=\"https://en.wikipedia.org/wiki/Cross-site_request_forgery\">CSRF</a> attacks.</p><p><code>X-Transmission-Session-Id: fOdcpt92dMZibTs4pikMIuICFZdKdlzlksw49G76UqWddeMc</code></p>"
+}

@@ -89,7 +89,13 @@ describe("qBittorrent sync/maindata", () => {
 });
 
 describe("qBittorrent snapshot from the recorded answers", () => {
-  for (const version of ["4.6.7", "5.1.4", "5.2.3"]) {
+  // the recorder holds `big` back since 5.3.1 — qBittorrent keeps a limit in whole KiB/s
+  for (const [version, limit] of [
+    ["4.6.7", 0],
+    ["5.1.4", 0],
+    ["5.2.3", 0],
+    ["5.3.1", 199_680],
+  ] as const) {
     it(`maps the running torrents of ${version}`, () => {
       const m = new MaindataState();
       m.apply(maindata(version, "running"));
@@ -104,7 +110,7 @@ describe("qBittorrent snapshot from the recorded answers", () => {
       expect(byName["done.bin"].finishedMs).toBeGreaterThan(1e12);
       expect(byName["nobody-seeds-this"].status).toBe("queued");
       expect(byName["big.bin"].extra).toEqual({ forceStart: false });
-      expect(s.status).toMatchObject({ version, paused: false, speedLimitBps: 0, altSpeed: false });
+      expect(s.status).toMatchObject({ version, paused: false, speedLimitBps: limit, altSpeed: false });
       expect(s.status.freeSpaceBytes).toBeGreaterThan(0);
     });
 

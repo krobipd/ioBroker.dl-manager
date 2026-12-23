@@ -1,0 +1,17 @@
+{
+  "_source": {
+    "program": "jdownloader",
+    "version": "48637",
+    "request": "POST {\"apiVer\":1,\"url\":\"/linkgrabberv2/addLinks\",\"params\":[{\"links\":\"http://seed:8080/held.bin\",\"autostart\":true,\"assignJobID\":true,\"packageName\":\"held\"}],\"rid\":297}",
+    "recordedAt": "2026-12-23T11:24:48.553Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": {
+      "id": 1798025088552
+    }
+  }
+}

@@ -447,7 +447,8 @@ export async function record(ctx) {
     "PATCH /api/client/settings {...GET /api/client/settings, throttleGlobalDownSpeed: 102400, throttleGlobalUpSpeed: 51200}",
     await writeLimits({ throttleGlobalDownSpeed: 102400, throttleGlobalUpSpeed: 51200 }),
   );
-  await new Promise(resolve => setTimeout(resolve, 6000));
+  // Deluge reads the number as KiB/s and lets `big` run free: a short look, so that it still loads in `transfer`
+  await new Promise(resolve => setTimeout(resolve, backend === "deluge" ? 2000 : 6000));
   await snapshot("throttled");
   await writeLimits({ throttleGlobalDownSpeed: transferLimit, throttleGlobalUpSpeed: 0 });
 

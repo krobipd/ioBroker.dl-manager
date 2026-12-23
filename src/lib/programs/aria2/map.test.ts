@@ -134,6 +134,7 @@ describe("aria2 torrents", () => {
   it("gives a torrent its ratio from what it gave back over what it has, a plain download none (B5)", () => {
     expect(one(torrent({ seeder: "true" })).ratio).toBe(0.5);
     expect(one(torrent({ completedLength: "0", uploadLength: "0" })).ratio).toBeNull();
-    expect(one({ gid: "h", status: "complete", completedLength: "10", files: [{ path: "/d/x" }] }).ratio).toBeNull();
+    const plain = { gid: "h", status: "complete", completedLength: "10", uploadLength: "5", files: [{ path: "/d/x" }] };
+    expect(one(plain).ratio).toBeNull();
   });
 });

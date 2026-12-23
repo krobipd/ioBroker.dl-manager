@@ -21,7 +21,7 @@ describe("SABnzbd status", () => {
 });
 
 describe("SABnzbd snapshot from the recorded answers", () => {
-  for (const version of ["4.5.5", "5.1.3"]) {
+  for (const version of ["4.5.5", "5.1.3", "5.2.0"]) {
     const snap = (state: string): ReturnType<typeof toSnapshot> =>
       toSnapshot(queue(version, state), (history(version, state).slots as unknown[]) ?? [], () => undefined);
 

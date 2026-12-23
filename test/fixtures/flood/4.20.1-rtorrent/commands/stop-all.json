@@ -1,0 +1,13 @@
+{
+  "_source": {
+    "program": "flood",
+    "version": "4.20.1-rtorrent",
+    "request": "POST /api/torrents/stop {hashes: <every running>}",
+    "recordedAt": "2026-12-23T11:19:42.636Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": ""
+}

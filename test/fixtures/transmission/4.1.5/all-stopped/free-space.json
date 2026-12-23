@@ -1,0 +1,21 @@
+{
+  "_source": {
+    "program": "transmission",
+    "version": "4.1.5",
+    "request": "POST /transmission/rpc {\"jsonrpc\":\"2.0\",\"method\":\"free_space\",\"params\":{\"path\":\"/downloads\"},\"id\":140}",
+    "recordedAt": "2026-12-23T11:23:32.845Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "id": 140,
+    "jsonrpc": "2.0",
+    "result": {
+      "path": "/downloads",
+      "size_bytes": 90615005184,
+      "total_size": 154993672192
+    }
+  }
+}

@@ -28,7 +28,7 @@ describe("rTorrent XML-RPC request", () => {
 });
 
 describe("rTorrent XML-RPC answer", () => {
-  for (const version of ["0.9.8", "0.16.25"]) {
+  for (const version of ["0.9.8", "0.16.25", "0.16.29"]) {
     it(`reads the recorded answers of ${version} — xmlrpc-c's line breaks and 0.16's own writer alike`, () => {
       expect(parseResponse(xml(version, "auth", "version"))).toBe(version);
       expect(parseResponse(xml(version, "commands", "d-stop"))).toBe(0);

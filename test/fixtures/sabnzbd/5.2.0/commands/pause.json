@@ -1,0 +1,15 @@
+{
+  "_source": {
+    "program": "sabnzbd",
+    "version": "5.2.0",
+    "request": "GET /api?mode=pause",
+    "recordedAt": "2026-12-23T11:24:16.411Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "status": true
+  }
+}

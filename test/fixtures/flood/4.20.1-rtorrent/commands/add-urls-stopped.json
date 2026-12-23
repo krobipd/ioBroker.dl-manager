@@ -1,0 +1,13 @@
+{
+  "_source": {
+    "program": "flood",
+    "version": "4.20.1-rtorrent",
+    "request": "POST /api/torrents/add-urls {urls: [http://seed:8080/late.torrent], start: false}",
+    "recordedAt": "2026-12-23T11:19:42.606Z"
+  },
+  "status": 202,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": []
+}

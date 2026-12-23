@@ -1,0 +1,16 @@
+{
+  "_source": {
+    "program": "flood",
+    "version": "4.20.1-qbittorrent",
+    "request": "GET /api/torrents",
+    "recordedAt": "2026-12-23T11:19:08.971Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "id": 1798024748970,
+    "torrents": {}
+  }
+}

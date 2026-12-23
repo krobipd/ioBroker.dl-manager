@@ -1,0 +1,110 @@
+{
+  "_source": {
+    "program": "sabnzbd",
+    "version": "5.2.0",
+    "request": "GET /api?mode=status&skip_dashboard=1&apikey=<api-key>",
+    "recordedAt": "2026-12-23T11:24:16.366Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "status": {
+      "uptime": "0m",
+      "color_scheme": "Auto",
+      "confighelpuri": "https://sabnzbd.org/wiki/configuration/5.2/",
+      "pid": 159,
+      "active_lang": "en",
+      "rtl": false,
+      "my_lcldata": "/config",
+      "my_home": "/config",
+      "webdir": "/app/sabnzbd/interfaces/Glitter/templates",
+      "url_base": "",
+      "windows": false,
+      "macos": false,
+      "power_options": false,
+      "pp_pause_event": false,
+      "new_release": null,
+      "new_rel_url": null,
+      "cache_buster": "5.2.0-12237bd1914b0beedf1cbd4a57d46dace3f9e5fd",
+      "version": "5.2.0",
+      "paused": false,
+      "pause_int": "0",
+      "paused_all": false,
+      "diskspace1": "88.47",
+      "diskspace2": "88.47",
+      "diskspace1_norm": "88.5 G",
+      "diskspace2_norm": "88.5 G",
+      "diskspacetotal1": "144.35",
+      "diskspacetotal2": "144.35",
+      "speedlimit": "100",
+      "speedlimit_abs": "1048576",
+      "have_warnings": "2",
+      "finishaction": null,
+      "quota": "0 B",
+      "have_quota": false,
+      "left_quota": "0 B",
+      "cache_art": "2",
+      "cache_size": "977 KB",
+      "logfile": "/config/logs/sabnzbd.log",
+      "weblogfile": null,
+      "loglevel": "1",
+      "folders": [],
+      "configfn": "/config/sabnzbd.ini",
+      "warnings": [
+        {
+          "type": "WARNING",
+          "text": "API key missing, please enter the API key from Config->General into your 3rd party program: [::ffff:192.0.2.10]:47680 [node]",
+          "time": 1798025053,
+          "origin": "interface.py320"
+        },
+        {
+          "type": "WARNING",
+          "text": "API key incorrect, Use the API key from Config->General in your 3rd party program: [::ffff:192.0.2.10]:47686 [node]",
+          "time": 1798025053,
+          "origin": "interface.py320"
+        }
+      ],
+      "delayed_assembler": 0,
+      "loadavg": "0.41 | 0.30 | 0.13 | V=130M R=91M",
+      "pystone": 0,
+      "downloaddir": "/downloads/incomplete",
+      "downloaddirspeed": 0,
+      "completedir": "/downloads/complete",
+      "completedirspeed": 0,
+      "internetbandwidth": 0,
+      "servers": [
+        {
+          "servername": "nserv",
+          "serveractive": true,
+          "serveractiveconn": 2,
+          "servertotalconn": 2,
+          "serverconnections": [
+            {
+              "thrdnum": 1,
+              "art_name": "big.bin?3=1000000:500000",
+              "nzf_name": "big.bin",
+              "nzo_name": "big"
+            },
+            {
+              "thrdnum": 2,
+              "art_name": "big.bin?4=1500000:500000",
+              "nzf_name": "big.bin",
+              "nzo_name": "big"
+            }
+          ],
+          "serverssl": 0,
+          "serversslinfo": "",
+          "serveripaddress": "192.0.2.11",
+          "servercanonname": "nserv",
+          "serverwarning": "",
+          "servererror": "",
+          "serverpriority": 0,
+          "serveroptional": 0,
+          "serverbps": "4.6 M"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "_source": {
+    "program": "jdownloader",
+    "version": "48637",
+    "request": "POST {\"apiVer\":1,\"url\":\"/downloadcontroller/stop\",\"params\":[],\"rid\":329}",
+    "recordedAt": "2026-12-23T11:25:03.642Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json"
+  },
+  "body": {
+    "data": true
+  }
+}

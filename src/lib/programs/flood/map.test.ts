@@ -18,6 +18,9 @@ const VERSIONS = [
   "4.16.4-qbittorrent",
   "4.16.4-rtorrent",
   "4.16.4-transmission",
+  "4.20.1-qbittorrent",
+  "4.20.1-rtorrent",
+  "4.20.1-transmission",
 ] as const;
 
 /**
@@ -243,6 +246,19 @@ describe("Flood snapshot", () => {
     });
     expect(item(["seeding"], { tags: ["tv", 3, "hd"] }).category).toBe("tv, hd");
     expect(item(["seeding"]).category).toBe("");
+  });
+
+  it("reads the queue and a tracker's warning as Flood 4.20.1 sends them", () => {
+    for (const v of ["4.20.1-qbittorrent", "4.20.1-transmission"]) {
+      expect([v, byName(v, "running")["queued.bin"].status]).toEqual([v, expect.arrayContaining(["queued"])]);
+      expect([v, statuses(v, "running")["queued.bin"]]).toEqual([v, "queued"]);
+    }
+    const warned = byName("4.20.1-rtorrent", "running")["done.bin"];
+    expect(warned.status).toEqual(["complete", "seeding", "warning", "inactive"]);
+    const rt = Object.fromEntries(snap("4.20.1-rtorrent", "running").items.map(i => [i.name, i]));
+    expect(rt["done.bin"]).toMatchObject({ status: "seeding", error: warned.message });
+    expect(statuses("4.20.1-rtorrent", "missing")["gone.bin"]).toBe("failed");
+    expect(statuses("4.20.1-qbittorrent", "missing")["gone.bin"]).toBe("failed");
   });
 
   it("reads what Flood tells from 4.17 on: a queue, a tracker's warning and qBittorrent's category", () => {

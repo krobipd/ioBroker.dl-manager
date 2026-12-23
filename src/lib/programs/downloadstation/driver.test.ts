@@ -405,6 +405,16 @@ describe("Download Station driver", () => {
     expect([s.status.paused, pauses()]).toEqual([false, 2]);
   });
 
+  it("pauses a single task again when its pause came undone, as with the pause for everything", async () => {
+    await start();
+    await driver.poll();
+    await driver.command({ kind: "pause", key: "dbid_1" });
+    const s = await driver.poll();
+    const pauses = server.calls.filter(c => formOf(c).get("method") === "pause");
+    expect(pauses.map(c => formOf(c).get("id"))).toEqual(["dbid_1", "dbid_1"]);
+    expect(s.items.find(i => i.key === "dbid_1")?.status).toBe("paused");
+  });
+
   it("forgets a paused task after two polls in which it stayed paused", async () => {
     await start({ list: withStatus(listOf("4.1-5012", "running"), "dbid_1", "paused") });
     await driver.poll();

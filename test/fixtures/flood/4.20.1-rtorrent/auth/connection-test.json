@@ -1,0 +1,15 @@
+{
+  "_source": {
+    "program": "flood",
+    "version": "4.20.1-rtorrent",
+    "request": "GET /api/client/connection-test",
+    "recordedAt": "2026-12-23T11:18:56.478Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "isConnected": true
+  }
+}

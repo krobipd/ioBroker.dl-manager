@@ -83,7 +83,7 @@ jobs:
           - program: tribler
             tag: v8.4.2
           - program: tribler
-            tag: v8.4.3-9-gc70a25eba
+            tag: v8.4.3
           # 4.11.0 (the last express release) does not speak rTorrent 0.16: settings 500 "method not found: false=",
           # add 500 "method not found: load.start_throw" (run 43677990506) — recorded in front of Transmission
           - program: flood

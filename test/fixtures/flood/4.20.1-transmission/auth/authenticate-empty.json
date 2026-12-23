@@ -1,0 +1,15 @@
+{
+  "_source": {
+    "program": "flood",
+    "version": "4.20.1-transmission",
+    "request": "POST /api/auth/authenticate {username: '', password: ''}",
+    "recordedAt": "2026-12-23T11:24:05.531Z"
+  },
+  "status": 401,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "message": "Failed login."
+  }
+}

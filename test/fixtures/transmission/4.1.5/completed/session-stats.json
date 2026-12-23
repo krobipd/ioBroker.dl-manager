@@ -1,0 +1,37 @@
+{
+  "_source": {
+    "program": "transmission",
+    "version": "4.1.5",
+    "request": "POST /transmission/rpc {\"jsonrpc\":\"2.0\",\"method\":\"session_stats\",\"params\":{},\"id\":126}",
+    "recordedAt": "2026-12-23T11:23:32.828Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "id": 126,
+    "jsonrpc": "2.0",
+    "result": {
+      "active_torrent_count": 2,
+      "cumulative_stats": {
+        "downloaded_bytes": 33554432,
+        "files_added": 1,
+        "seconds_active": 23,
+        "session_count": 1,
+        "uploaded_bytes": 8739601
+      },
+      "current_stats": {
+        "downloaded_bytes": 33554432,
+        "files_added": 1,
+        "seconds_active": 23,
+        "session_count": 1,
+        "uploaded_bytes": 8739601
+      },
+      "download_speed": 1441792,
+      "paused_torrent_count": 5,
+      "torrent_count": 7,
+      "upload_speed": 8198
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "_source": {
+    "program": "sabnzbd",
+    "version": "5.2.0",
+    "request": "GET /api?mode=queue&apikey=wrong",
+    "recordedAt": "2026-12-23T11:24:13.614Z"
+  },
+  "status": 403,
+  "headers": {
+    "content-type": "text/plain; charset=utf-8"
+  },
+  "body": "API Key Incorrect"
+}

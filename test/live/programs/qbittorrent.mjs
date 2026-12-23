@@ -274,6 +274,35 @@ export async function record(ctx) {
   });
   await snapshot("missing");
 
+  // the real session pause (5.3, WebAPI 2.16.2) while `big` loads: every torrent keeps its own state. The snapshot waits
+  // until no torrent has a rate — the pause closes the connections, the rates fall to 0 after it.
+  const [major, minor] = version.split(".").map(Number);
+  if (major > 5 || (major === 5 && minor >= 3)) {
+    const main = async () =>
+      /** @type {{ torrents?: Record<string, QbTorrent>, server_state?: { session_state?: boolean } }} */ (
+        (await qb.req("GET", "/api/v2/sync/maindata?rid=0")).json()
+      );
+    rec.write(
+      "commands",
+      "pause-session",
+      "POST /api/v2/transfer/pauseSession",
+      await qb.req("POST", "/api/v2/transfer/pauseSession"),
+    );
+    await waitFor("session paused", async () => {
+      const m = await main();
+      const idle = Object.values(m.torrents ?? {}).every(t => !t.dlspeed && !t.upspeed);
+      return m.server_state?.session_state === true && idle;
+    });
+    await snapshot("session-paused");
+    rec.write(
+      "commands",
+      "resume-session",
+      "POST /api/v2/transfer/resumeSession",
+      await qb.req("POST", "/api/v2/transfer/resumeSession"),
+    );
+    await waitFor("session resumed", async () => (await main()).server_state?.session_state === false);
+  }
+
   // completed: stop the finished one
   const stop = v5 ? "stop" : "pause";
   const start = v5 ? "start" : "resume";

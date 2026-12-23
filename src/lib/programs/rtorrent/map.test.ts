@@ -143,7 +143,7 @@ describe("rTorrent torrent rows", () => {
 });
 
 describe("rTorrent snapshot from the recorded answers", () => {
-  for (const version of ["0.9.8", "0.16.25"]) {
+  for (const version of ["0.9.8", "0.16.25", "0.16.29"]) {
     const byName = (state: string): Record<string, ReturnType<typeof toSnapshot>["items"][number]> =>
       Object.fromEntries(snap(version, state).items.map(i => [i.name, i]));
 

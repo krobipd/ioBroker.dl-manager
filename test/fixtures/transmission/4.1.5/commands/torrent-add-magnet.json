@@ -1,0 +1,23 @@
+{
+  "_source": {
+    "program": "transmission",
+    "version": "4.1.5",
+    "request": "POST /transmission/rpc {\"jsonrpc\":\"2.0\",\"method\":\"torrent_add\",\"params\":{\"filename\":\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=nobody-seeds-this\",\"download_dir\":\"/downloads\"},\"id\":16}",
+    "recordedAt": "2026-12-23T11:23:10.104Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=UTF-8"
+  },
+  "body": {
+    "id": 16,
+    "jsonrpc": "2.0",
+    "result": {
+      "torrent_added": {
+        "hash_string": "0123456789abcdef0123456789abcdef01234567",
+        "id": 7,
+        "name": "nobody-seeds-this"
+      }
+    }
+  }
+}

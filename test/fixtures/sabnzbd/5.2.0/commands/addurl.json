@@ -1,0 +1,16 @@
+{
+  "_source": {
+    "program": "sabnzbd",
+    "version": "5.2.0",
+    "request": "GET /api?mode=addurl&name=http://seed:8080/missing.nzb",
+    "recordedAt": "2026-12-23T11:24:14.128Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "status": true,
+    "nzo_ids": ["37764ecf-9362-417d-90e7-f9e2b118d20f"]
+  }
+}

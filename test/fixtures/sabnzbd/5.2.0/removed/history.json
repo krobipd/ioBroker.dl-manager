@@ -1,0 +1,270 @@
+{
+  "_source": {
+    "program": "sabnzbd",
+    "version": "5.2.0",
+    "request": "GET /api?mode=history&limit=50&apikey=<api-key>",
+    "recordedAt": "2026-12-23T11:24:17.361Z"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8"
+  },
+  "body": {
+    "history": {
+      "total_size": "176.3 M",
+      "month_size": "176.3 M",
+      "week_size": "176.3 M",
+      "day_size": "176.3 M",
+      "slots": [
+        {
+          "completed": 1798025056,
+          "name": "big",
+          "nzb_name": "big.nzb",
+          "category": "*",
+          "pp": "D",
+          "script": "None",
+          "report": "",
+          "url": null,
+          "status": "Completed",
+          "nzo_id": "880bce28-0aac-4109-8911-4e27b8835cb7",
+          "storage": "/downloads/complete/big/big.1.1.bin",
+          "path": "/downloads/incomplete/big",
+          "script_line": "",
+          "download_time": 0,
+          "postproc_time": 0,
+          "stage_log": [
+            {
+              "name": "Source",
+              "actions": ["big.nzb"]
+            },
+            {
+              "name": "Download",
+              "actions": ["Downloaded in 0 seconds at an average of 49.9 MB/s<br/>Age: 1134d"]
+            },
+            {
+              "name": "Servers",
+              "actions": ["nserv=33.3 MB"]
+            },
+            {
+              "name": "Repair",
+              "actions": ["Trying RAR renamer", "[big] No par2 sets"]
+            },
+            {
+              "name": "Deobfuscate",
+              "actions": ["Deobfuscate renamed 2 file(s)"]
+            }
+          ],
+          "downloaded": 33554432,
+          "fail_message": "",
+          "url_info": "",
+          "bytes": 33554432,
+          "md5sum": "c0aa639abfd91cf92060687bb4bbf786",
+          "password": null,
+          "duplicate_key": null,
+          "archive": false,
+          "time_added": 1798025055,
+          "size": "32.0 MB",
+          "action_line": "",
+          "loaded": false,
+          "retry": false
+        },
+        {
+          "completed": 1798025056,
+          "name": "queued",
+          "nzb_name": "queued.nzb",
+          "category": "*",
+          "pp": "D",
+          "script": "None",
+          "report": "",
+          "url": null,
+          "status": "Completed",
+          "nzo_id": "070c7f53-661e-469d-a8e6-48fdd96e2777",
+          "storage": "/downloads/complete/queued/queued.1.1.bin",
+          "path": "/downloads/incomplete/queued",
+          "script_line": "",
+          "download_time": 0,
+          "postproc_time": 0,
+          "stage_log": [
+            {
+              "name": "Source",
+              "actions": ["queued.nzb"]
+            },
+            {
+              "name": "Download",
+              "actions": ["Downloaded in 0 seconds at an average of 103.0 MB/s<br/>Age: 1134d"]
+            },
+            {
+              "name": "Servers",
+              "actions": ["nserv=8.3 MB"]
+            },
+            {
+              "name": "Repair",
+              "actions": ["Trying RAR renamer", "[queued] No par2 sets"]
+            },
+            {
+              "name": "Deobfuscate",
+              "actions": ["Deobfuscate renamed 2 file(s)"]
+            }
+          ],
+          "downloaded": 8388608,
+          "fail_message": "",
+          "url_info": "",
+          "bytes": 8388608,
+          "md5sum": "b6efeafd054f52828312b0b7736122c5",
+          "password": null,
+          "duplicate_key": null,
+          "archive": false,
+          "time_added": 1798025055,
+          "size": "8.0 MB",
+          "action_line": "",
+          "loaded": false,
+          "retry": false
+        },
+        {
+          "completed": 1798025055,
+          "name": "large",
+          "nzb_name": "large.nzb",
+          "category": "*",
+          "pp": "D",
+          "script": "None",
+          "report": "",
+          "url": null,
+          "status": "Completed",
+          "nzo_id": "749e77c4-f46f-443b-a6e0-6f835a1c4431",
+          "storage": "/downloads/complete/large/large.1.1.bin",
+          "path": "/downloads/incomplete/large",
+          "script_line": "",
+          "download_time": 0,
+          "postproc_time": 0,
+          "stage_log": [
+            {
+              "name": "Source",
+              "actions": ["large.nzb"]
+            },
+            {
+              "name": "Download",
+              "actions": ["Downloaded in 0 seconds at an average of 261.8 MB/s<br/>Age: 1134d"]
+            },
+            {
+              "name": "Servers",
+              "actions": ["nserv=133.1 MB"]
+            },
+            {
+              "name": "Repair",
+              "actions": ["Trying RAR renamer", "[large] No par2 sets"]
+            },
+            {
+              "name": "Deobfuscate",
+              "actions": ["Deobfuscate renamed 2 file(s)"]
+            }
+          ],
+          "downloaded": 134217728,
+          "fail_message": "",
+          "url_info": "",
+          "bytes": 134217728,
+          "md5sum": "0d8ab3165c6e4310a2f9e29fe03372d1",
+          "password": null,
+          "duplicate_key": null,
+          "archive": false,
+          "time_added": 1798025054,
+          "size": "128.0 MB",
+          "action_line": "",
+          "loaded": false,
+          "retry": false
+        },
+        {
+          "completed": 1798025054,
+          "name": "http://seed:8080/missing.nzb",
+          "nzb_name": "http://seed:8080/missing.nzb",
+          "category": "*",
+          "pp": "",
+          "script": "None",
+          "report": "future",
+          "url": "http://seed:8080/missing.nzb",
+          "status": "Failed",
+          "nzo_id": "37764ecf-9362-417d-90e7-f9e2b118d20f",
+          "storage": "",
+          "path": "",
+          "script_line": "",
+          "download_time": 0,
+          "postproc_time": 0,
+          "stage_log": [
+            {
+              "name": "Source",
+              "actions": ["http://seed:8080/missing.nzb", "URL Fetching failed", " File not on server"]
+            }
+          ],
+          "downloaded": 0,
+          "fail_message": "URL Fetching failed; File not on server",
+          "url_info": "",
+          "bytes": 0,
+          "md5sum": null,
+          "password": null,
+          "duplicate_key": "seed/80/80",
+          "archive": false,
+          "time_added": 1798025054,
+          "size": "0 B",
+          "action_line": "",
+          "loaded": false,
+          "retry": true
+        },
+        {
+          "completed": 1798025053,
+          "name": "small",
+          "nzb_name": "small.nzb",
+          "category": "*",
+          "pp": "D",
+          "script": "None",
+          "report": "",
+          "url": null,
+          "status": "Completed",
+          "nzo_id": "4f6a48df-6d6f-478f-b3a7-795ffbf98679",
+          "storage": "/downloads/complete/small/small.1.1.bin",
+          "path": "/downloads/incomplete/small",
+          "script_line": "",
+          "download_time": 0,
+          "postproc_time": 0,
+          "stage_log": [
+            {
+              "name": "Source",
+              "actions": ["small.nzb"]
+            },
+            {
+              "name": "Download",
+              "actions": [""]
+            },
+            {
+              "name": "Servers",
+              "actions": ["nserv=2.1 MB"]
+            },
+            {
+              "name": "Repair",
+              "actions": ["Trying RAR renamer", "[small] No par2 sets"]
+            },
+            {
+              "name": "Deobfuscate",
+              "actions": ["Deobfuscate renamed 2 file(s)"]
+            }
+          ],
+          "downloaded": 2097152,
+          "fail_message": "",
+          "url_info": "",
+          "bytes": 2097152,
+          "md5sum": "6dbd58feb14ee2c26ff4287b10ea0272",
+          "password": null,
+          "duplicate_key": null,
+          "archive": false,
+          "time_added": 1798025053,
+          "size": "2.0 MB",
+          "action_line": "",
+          "loaded": false,
+          "retry": false
+        }
+      ],
+      "ppslots": 0,
+      "noofslots": 5,
+      "last_history_update": 32,
+      "version": "5.2.0"
+    }
+  }
+}

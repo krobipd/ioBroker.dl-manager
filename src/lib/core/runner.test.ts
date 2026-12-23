@@ -113,6 +113,25 @@ describe("ProgramRunner", () => {
     expect(driver.polls).toBe(2);
   });
 
+  it("hands on what every program shows, not what this one still names", async () => {
+    const item: DownloadItem = {
+      key: "a",
+      name: "a",
+      status: "paused",
+      sizeBytes: 100,
+      doneBytes: 50,
+      speedBps: 5000,
+      etaSeconds: 10,
+      category: "",
+      error: "",
+    };
+    const tree = makeTree();
+    const driver = makeDriver(() => Promise.resolve({ ...SNAP, items: [item] }));
+    new ProgramRunner("fake-a", driver, tree, makeDeps(new ManualClock()), 10_000, vi.fn()).start();
+    await flush();
+    expect(tree.sync.mock.calls[0][0].items[0]).toMatchObject({ status: "paused", speedBps: 0, etaSeconds: null });
+  });
+
   it("stops calling the program after one rejected login", async () => {
     const clock = new ManualClock();
     const driver = makeDriver(() => Promise.reject(new AuthError("401 Unauthorized")));

@@ -279,7 +279,7 @@ describe("rTorrent driver on 0.9.8", () => {
 });
 
 describe("rTorrent driver on the recorded pause, hash check and held magnet", () => {
-  for (const version of ["0.9.8", "0.16.25"]) {
+  for (const version of ["0.9.8", "0.16.25", "0.16.29"]) {
     it(`releases the torrent ${version} builds anew from a released magnet's metadata — stopped and marked again`, async () => {
       const s = await rtServer(version, "released");
       try {

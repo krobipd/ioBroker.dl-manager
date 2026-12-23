@@ -67,7 +67,12 @@ describe("Transmission status", () => {
 });
 
 describe("Transmission snapshot from the recorded answers", () => {
-  for (const version of ["4.0.6", "4.1.3"]) {
+  // the recorder holds `big` back since 4.1.5
+  for (const [version, limit] of [
+    ["4.0.6", 0],
+    ["4.1.3", 0],
+    ["4.1.5", 200_000],
+  ] as const) {
     const snap = (state: string, paused = false): ReturnType<typeof toSnapshot> =>
       toSnapshot(
         version,
@@ -97,7 +102,7 @@ describe("Transmission snapshot from the recorded answers", () => {
       expect(byName["done.bin"].finishedMs).toBeGreaterThan(1e12);
       // a magnet without its metadata prepares, as qBittorrent's metaDL and Tribler's METADATA
       expect(byName["nobody-seeds-this"]).toMatchObject({ status: "checking", ratio: null, sizeBytes: null });
-      expect(s.status).toMatchObject({ version, paused: false, speedLimitBps: 0, altSpeed: false });
+      expect(s.status).toMatchObject({ version, paused: false, speedLimitBps: limit, altSpeed: false });
       expect(s.status.freeSpaceBytes).toBeGreaterThan(0);
     });
 
