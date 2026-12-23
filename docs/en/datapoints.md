@@ -86,9 +86,8 @@ those and starts exactly those again on resume — a download you paused yoursel
 adapter restart.
 
 Both ways look the same: while a program is paused, its unfinished downloads show `paused`. A download added meanwhile,
-through the adapter or in the program itself, waits until the program goes on, and so does one you resume on its own.
-Where the adapter makes the pause, starting one of the stopped downloads in the program itself ends it. pyLoad finishes
-the files it is loading before it stands.
+through the adapter or in the program itself, waits until the program goes on, and so does one you resume or start on its
+own. pyLoad finishes the files it is loading before it stands.
 
 ## `<program>-<piece>.downloads.<download>` — one download
 

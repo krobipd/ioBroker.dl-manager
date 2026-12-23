@@ -164,23 +164,14 @@ export function rawStatus(t: FloodTorrent): string {
 }
 
 /**
- * What the emulated pause stops: every torrent not stopped yet — a check too — except one an error stopped.
+ * What the emulated pause stops: a torrent that downloads, seeds or waits to. One that is only checked or moved may have
+ * been stopped before and is left alone until it runs — qBittorrent lists a torrent added stopped as `checking` first
+ * (recording 4.16.4-qbittorrent `added-stopped`, `late.bin`).
  *
  * @param t one torrent
  * @returns whether the global pause stops it
  */
 export function isRunning(t: FloodTorrent): boolean {
-  return !flagsOf(t).has("stopped") && !stoppedByError(t);
-}
-
-/**
- * What tells that the user started a held torrent himself: it downloads or seeds. A check does not — qBittorrent lists a
- * torrent added stopped as `checking` first (recording 4.16.4-qbittorrent `added-stopped`, `late.bin`).
- *
- * @param t one torrent
- * @returns whether it loads or seeds
- */
-export function isLoading(t: FloodTorrent): boolean {
   const f = flagsOf(t);
   return !f.has("stopped") && (f.has("downloading") || f.has("seeding"));
 }

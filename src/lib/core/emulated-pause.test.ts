@@ -2,6 +2,9 @@ import { EmulatedPause, memoryPauseStore, type PauseState } from "./emulated-pau
 import { ProtocolError } from "./errors";
 import type { DownloadItem, ProgramSnapshot, Status } from "./model";
 
+/** A stop of a program that takes every one. */
+const noStop = (): Promise<void> => Promise.resolve();
+
 describe("EmulatedPause (plan § 5.3)", () => {
   it("stops what runs and remembers exactly those", async () => {
     const store = memoryPauseStore();
@@ -13,7 +16,7 @@ describe("EmulatedPause (plan § 5.3)", () => {
     });
     expect(stopped).toEqual([["a", "b"]]);
     expect(await store.load()).toEqual({ paused: true, keys: ["a", "b"] });
-    expect(await p.observe(new Set())).toBe(true);
+    expect(await p.observe(new Set(), new Set(["a", "b"]), noStop)).toBe(true);
   });
 
   it("resumes only the remembered ones, never those the user had paused before", async () => {
@@ -33,11 +36,14 @@ describe("EmulatedPause (plan § 5.3)", () => {
     expect(await p.isPaused()).toBe(true);
   });
 
-  it("falls back to not paused when the user starts one of them in the program itself", async () => {
+  it("stops one of them again that the user starts in the program itself, and still resumes all of them", async () => {
     const store = memoryPauseStore({ paused: true, keys: ["a", "b"] });
     const p = new EmulatedPause(store);
-    expect(await p.observe(new Set(["b"]))).toBe(false);
-    expect(await store.load()).toEqual({ paused: false, keys: [] });
+    const stopped: string[] = [];
+    const stop = (key: string): Promise<void> => Promise.resolve(void stopped.push(key));
+    expect(await p.observe(new Set(["b"]), new Set(["a", "b"]), stop)).toBe(true);
+    expect(stopped).toEqual(["b"]);
+    expect(await store.load()).toEqual({ paused: true, keys: ["a", "b"] });
   });
 
   it("survives a restart through its store and writes only on a change", async () => {
@@ -50,8 +56,8 @@ describe("EmulatedPause (plan § 5.3)", () => {
       },
     };
     const p = new EmulatedPause(store);
-    expect(await p.observe(new Set())).toBe(true);
-    expect(await p.observe(new Set())).toBe(true);
+    expect(await p.observe(new Set(), new Set(["x"]), noStop)).toBe(true);
+    expect(await p.observe(new Set(), new Set(["x"]), noStop)).toBe(true);
     expect(saved).toEqual([]);
   });
 
@@ -80,19 +86,23 @@ describe("EmulatedPause (plan § 5.3)", () => {
     const store = memoryPauseStore();
     const p = new EmulatedPause(store);
     await p.pause(["a"], keys => Promise.resolve(keys));
-    expect(await p.observe(new Set(["a"]))).toBe(true);
-    expect(await p.observe(new Set(["a"]))).toBe(false);
+    const stopped: string[] = [];
+    const stop = (key: string): Promise<void> => Promise.resolve(void stopped.push(key));
+    expect(await p.observe(new Set(["a"]), new Set(["a"]), stop)).toBe(true);
+    expect(stopped).toEqual([]);
+    expect(await p.observe(new Set(["a"]), new Set(["a"]), stop)).toBe(true);
+    expect(stopped).toEqual(["a"]);
   });
 
   it("is not paused while nobody paused it", async () => {
     const p = new EmulatedPause(memoryPauseStore());
-    expect(await p.observe(new Set(["x"]))).toBe(false);
+    expect(await p.observe(new Set(["x"]), new Set(["x"]), noStop)).toBe(false);
   });
 
   it("forgets keys the program no longer lists", async () => {
     const store = memoryPauseStore({ paused: true, keys: ["gone", "a"] });
     const p = new EmulatedPause(store);
-    await p.observe(new Set(), new Set(["a"]));
+    await p.observe(new Set(), new Set(["a"]), noStop);
     expect(await store.load()).toEqual({ paused: true, keys: ["a"] });
   });
   it("remembers only what the program really stopped — one that ended meanwhile does not lose the others (review B7)", async () => {
@@ -121,29 +131,29 @@ describe("EmulatedPause (plan § 5.3)", () => {
   it("takes the next new stopped downloads when the program names no key — as many as were added, never a running one (review B6)", async () => {
     const store = memoryPauseStore();
     const p = new EmulatedPause(store);
-    await p.observe(new Set(), new Set(["old"]));
+    await p.observe(new Set(), new Set(["old"]), noStop);
     await p.pause([], keys => Promise.resolve(keys));
     await p.holdNext();
-    await p.observe(new Set(), new Set(["old"]));
+    await p.observe(new Set(), new Set(["old"]), noStop);
     expect(await store.load()).toEqual({ paused: true, keys: [] });
-    await p.observe(new Set(["run"]), new Set(["old", "run", "new", "other"]));
-    expect(await store.load()).toEqual({ paused: true, keys: ["new"] });
-    await p.observe(new Set(), new Set(["old", "run", "new", "other", "later"]));
-    expect(await store.load()).toEqual({ paused: true, keys: ["new"] });
+    await p.observe(new Set(["run"]), new Set(["old", "run", "new", "other"]), noStop);
+    expect(await store.load()).toEqual({ paused: true, keys: ["new", "run"] });
+    await p.observe(new Set(), new Set(["old", "run", "new", "other", "later"]), noStop);
+    expect(await store.load()).toEqual({ paused: true, keys: ["new", "run"] });
   });
 
   it("expects nothing outside the pause and forgets an expected download when the pause ends (review B6)", async () => {
     const store = memoryPauseStore();
     const p = new EmulatedPause(store);
-    await p.observe(new Set(), new Set());
+    await p.observe(new Set(), new Set(), noStop);
     await p.holdNext();
     await p.pause([], keys => Promise.resolve(keys));
-    await p.observe(new Set(), new Set(["early"]));
+    await p.observe(new Set(), new Set(["early"]), noStop);
     expect(await store.load()).toEqual({ paused: true, keys: [] });
     await p.holdNext();
     await p.resume(() => Promise.resolve());
     await p.pause([], keys => Promise.resolve(keys));
-    await p.observe(new Set(), new Set(["early", "mine"]));
+    await p.observe(new Set(), new Set(["early", "mine"]), noStop);
     expect(await store.load()).toEqual({ paused: true, keys: [] });
   });
 
@@ -155,9 +165,9 @@ describe("EmulatedPause (plan § 5.3)", () => {
      */
     const held = async (store = memoryPauseStore()): Promise<EmulatedPause> => {
       const p = new EmulatedPause(store);
-      await p.observe(set("a"), set("a", "idle"));
+      await p.observe(set("a"), set("a", "idle"), noStop);
       await p.pause(["a"], keys => Promise.resolve(keys));
-      await p.observe(set(), set("a", "idle"));
+      await p.observe(set(), set("a", "idle"), noStop);
       return p;
     };
     /** @returns what a poll stops */
@@ -176,41 +186,65 @@ describe("EmulatedPause (plan § 5.3)", () => {
       expect(await store.load()).toEqual({ paused: true, keys: ["a", "n"] });
     });
 
-    it("leaves a download alone that did not run when the pause began and that the user starts in the program", async () => {
-      const p = await held();
+    it("stops and holds a download that did not run when the pause began and that the user starts in the program", async () => {
+      const store = memoryPauseStore();
+      const p = await held(store);
       const { stopped, stop } = stopper();
       expect(await p.observe(set("idle"), set("a", "idle"), stop)).toBe(true);
-      expect(stopped).toEqual([]);
+      expect(stopped).toEqual(["idle"]);
+      expect(await store.load()).toEqual({ paused: true, keys: ["a", "idle"] });
     });
 
     it("leaves what a resume that broke off already started running, and resumes the rest next time", async () => {
       const store = memoryPauseStore();
       const p = new EmulatedPause(store);
-      await p.observe(set("a", "b"), set("a", "b"));
+      await p.observe(set("a", "b"), set("a", "b"), noStop);
       await p.pause(["a", "b"], keys => Promise.resolve(keys));
-      await p.observe(set(), set("a", "b"));
+      await p.observe(set(), set("a", "b"), noStop);
       const gone = new Error("gone");
       const start = (k: string): Promise<void> => (k === "b" ? Promise.reject(gone) : Promise.resolve());
       await expect(p.resumeEach(start, () => undefined)).rejects.toThrow(gone);
       const { stopped, stop } = stopper();
       expect(await p.observe(set("a"), set("a", "b"), stop)).toBe(true);
+      // the adapter restarts before the user tries again
+      expect(await new EmulatedPause(store).observe(set("a"), set("a", "b"), stop)).toBe(true);
       expect(stopped).toEqual([]);
-      expect(await store.load()).toEqual({ paused: true, keys: ["b"] });
+      expect(await store.load()).toEqual({ paused: true, keys: ["b"], started: ["a"] });
+      // paused once more, it is one of the pause's again
+      await p.pause(["a"], keys => Promise.resolve(keys));
+      expect(await store.load()).toEqual({ paused: true, keys: ["b", "a"] });
     });
 
-    it("after a restart takes only what is new since then for new", async () => {
-      const p = new EmulatedPause(memoryPauseStore({ paused: true, keys: ["a"] }));
+    it("no longer spares a download a broken-off resume started once the user paused it or it is gone", async () => {
+      const state = { paused: true, keys: ["b"], started: ["a", "gone"] };
+      const store = memoryPauseStore(state);
+      const p = new EmulatedPause(store);
+      const { stopped, stop } = stopper();
+      await p.observe(set("a"), set("a", "b"), stop);
+      expect(await store.load()).toEqual({ ...state, started: ["a"] });
+      await p.pauseOne("a", stop);
+      expect(await store.load()).toEqual({ paused: true, keys: ["b"] });
+      // the poll right after may still list it as running
+      await p.observe(set("a"), set("a", "b"), stop);
+      expect(stopped).toEqual(["a"]);
+      expect(await store.load()).toEqual({ paused: true, keys: ["b"] });
+      await p.resumeOne("a", stop);
+      expect(await store.load()).toEqual({ paused: true, keys: ["b", "a"] });
+    });
+
+    it("after a restart stops and holds what was started while the adapter was away", async () => {
+      const store = memoryPauseStore({ paused: true, keys: ["a"] });
+      const p = new EmulatedPause(store);
       const { stopped, stop } = stopper();
       await p.observe(set("b"), set("a", "b"), stop);
-      expect(stopped).toEqual([]);
-      await p.observe(set("b", "n"), set("a", "b", "n"), stop);
-      expect(stopped).toEqual(["n"]);
+      expect(stopped).toEqual(["b"]);
+      expect(await store.load()).toEqual({ paused: true, keys: ["a", "b"] });
     });
 
     it("stops one the program refused to stop as soon as it lets go, and names each refusal", async () => {
       const store = memoryPauseStore();
       const p = new EmulatedPause(store);
-      await p.observe(set("a", "check"), set("a", "check"));
+      await p.observe(set("a", "check"), set("a", "check"), noStop);
       await p.pause(["a", "check"], keys => Promise.resolve(keys.filter(k => k !== "check")));
       const refused: string[] = [];
       const no = new ProtocolError("initializing");
@@ -245,16 +279,18 @@ describe("EmulatedPause (plan § 5.3)", () => {
       await p.resumeOne("a", start);
       expect(started).toEqual([]);
       expect(await store.load()).toEqual({ paused: true, keys: ["a", "idle"] });
-      expect(await p.observe(set(), set("a", "idle"))).toBe(true);
+      expect(await p.observe(set(), set("a", "idle"), noStop)).toBe(true);
     });
 
-    it("does not take a download that runs in the pause for one the user started when he resumes it", async () => {
-      const store = memoryPauseStore();
-      const p = await held(store);
-      await p.observe(set("idle"), set("a", "idle"));
-      await p.resumeOne("idle", () => Promise.resolve());
-      expect(await p.observe(set("idle"), set("a", "idle"))).toBe(true);
-      expect(await store.load()).toEqual({ paused: true, keys: ["a"] });
+    it("does not hold a download that a broken-off resume started when the user resumes it on its own", async () => {
+      const state = { paused: true, keys: ["a"], started: ["b"] };
+      const store = memoryPauseStore(state);
+      const p = new EmulatedPause(store);
+      const { stopped: calls, stop: call } = stopper();
+      await p.observe(set("b"), set("a", "b"), call);
+      await p.resumeOne("b", call);
+      expect(calls).toEqual([]);
+      expect(await store.load()).toEqual(state);
     });
 
     it("leaves a download paused on its own stopped when the pause ends", async () => {
@@ -316,8 +352,8 @@ describe("EmulatedPause (plan § 5.3)", () => {
     const store = memoryPauseStore({ paused: true, keys: ["a", "gone"] });
     const p = new EmulatedPause(store);
     await p.holdNext();
-    await p.observe(new Set(), new Set(["a", "gone"]));
-    await p.observe(new Set(), new Set(["a", "new"]));
+    await p.observe(new Set(), new Set(["a", "gone"]), noStop);
+    await p.observe(new Set(), new Set(["a", "new"]), noStop);
     expect(await store.load()).toEqual({ paused: true, keys: ["a", "new"] });
     const started: string[][] = [];
     await p.resume(keys => {

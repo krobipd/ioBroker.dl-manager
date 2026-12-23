@@ -90,7 +90,7 @@ async function qbServer(
 }
 
 /**
- * A qBittorrent 5.3 with a real session pause (none recorded yet — WebAPI 2.16.2).
+ * A qBittorrent 5.3 with a real session pause (WebAPI 2.16.2; its recorded answers: map.test.ts).
  *
  * @param paused `server_state.session_state`
  */
@@ -115,6 +115,38 @@ async function qb53(paused: boolean): Promise<Awaited<ReturnType<typeof startFix
     return { body: "" };
   });
 }
+
+/** What a synthetic qBittorrent lists, by hash; the test changes it between calls. */
+type QbTorrents = Record<string, { name: string; state: string; force_start?: boolean }>;
+
+/**
+ * @param version the program version (before 5.3: the adapter makes the pause)
+ * @param torrents the torrents, read at every request
+ * @returns the running server
+ */
+async function qbSynth(version: string, torrents: QbTorrents): Promise<Awaited<ReturnType<typeof startFixtureServer>>> {
+  return startFixtureServer(call => {
+    if (call.path === "/api/v2/auth/login") {
+      return { status: 204, body: "", headers: { "set-cookie": "SID=abc; HttpOnly" } };
+    }
+    if (call.path === "/api/v2/app/version") {
+      return { body: `v${version}` };
+    }
+    if (call.path === "/api/v2/sync/maindata") {
+      return { body: { rid: 1, full_update: true, torrents, server_state: {} } };
+    }
+    return { body: "" };
+  });
+}
+
+/**
+ * @param s the server
+ * @param s.calls the requests it saw
+ * @param verb the last part of the command's path
+ * @returns the hashes of every such command
+ */
+const hashesOf = (s: { calls: RecordedCall[] }, verb: string): (string | null)[] =>
+  s.calls.filter(c => c.path === `/api/v2/torrents/${verb}`).map(c => new URLSearchParams(c.body).get("hashes"));
 
 runDriverContract({
   type: "qbittorrent",
@@ -229,19 +261,8 @@ describe("qBittorrent driver", () => {
   });
 
   it("resumes a torrent added during the pause with the others once a poll lists it (review B6)", async () => {
-    const torrents: Record<string, { name: string; state: string }> = { a: { name: "a", state: "downloading" } };
-    const s = await startFixtureServer(call => {
-      if (call.path === "/api/v2/auth/login") {
-        return { status: 204, body: "", headers: { "set-cookie": "SID=abc; HttpOnly" } };
-      }
-      if (call.path === "/api/v2/app/version") {
-        return { body: "v5.2.3" };
-      }
-      if (call.path === "/api/v2/sync/maindata") {
-        return { body: { rid: 1, full_update: true, torrents, server_state: {} } };
-      }
-      return { body: "" };
-    });
+    const torrents: QbTorrents = { a: { name: "a", state: "downloading" } };
+    const s = await qbSynth("5.2.3", torrents);
     const store = memoryPauseStore();
     try {
       const d = new QbDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
@@ -253,6 +274,77 @@ describe("qBittorrent driver", () => {
       torrents.n = { name: "n", state: "stoppedDL" };
       await d.poll();
       expect(await store.load()).toEqual({ paused: true, keys: ["a", "n"] });
+    } finally {
+      await s.close();
+    }
+  });
+
+  for (const [version, stop, start] of [
+    ["4.6.7", "pause", "resume"],
+    ["5.2.3", "stop", "start"],
+  ]) {
+    it(`stops and holds a torrent forced to start during the pause on ${version}, in qBittorrent or by its switch (K4)`, async () => {
+      const off = version.startsWith("4") ? "pausedDL" : "stoppedDL";
+      const torrents: QbTorrents = {
+        a: { name: "a", state: "downloading" },
+        f: { name: "f", state: off },
+        g: { name: "g", state: off },
+      };
+      const s = await qbSynth(version, torrents);
+      const store = memoryPauseStore();
+      try {
+        const d = new QbDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
+        await d.poll();
+        await d.command({ kind: "pauseAll" });
+        torrents.a.state = off;
+        await d.poll();
+        // the user forces f in qBittorrent …
+        torrents.f = { name: "f", state: "forcedDL", force_start: true };
+        let snap = await d.poll();
+        expect(hashesOf(s, stop)).toEqual(["a", "f"]);
+        expect([snap.status.paused, snap.items.find(i => i.key === "f")?.status]).toEqual([true, "paused"]);
+        torrents.f = { name: "f", state: off };
+        // … and g with the adapter's switch
+        await d.command({ kind: "extra", name: "forceStart", key: "g", value: true });
+        torrents.g = { name: "g", state: "forcedDL", force_start: true };
+        snap = await d.poll();
+        expect(hashesOf(s, stop)).toEqual(["a", "f", "g"]);
+        expect(snap.status.paused).toBe(true);
+        expect(await store.load()).toEqual({ paused: true, keys: ["a", "f", "g"] });
+        await d.command({ kind: "resumeAll" });
+        expect(hashesOf(s, start)).toEqual(["a|f|g"]);
+      } finally {
+        await s.close();
+      }
+    });
+  }
+
+  it("leaves a torrent alone that is only checked or moved — one the user had stopped stands again after it (K4)", async () => {
+    // qBittorrent names the check and the move before it names a stop (torrentimpl.cpp `updateState`)
+    const torrents: QbTorrents = {
+      a: { name: "a", state: "downloading" },
+      c: { name: "c", state: "checkingDL" },
+      m: { name: "m", state: "moving" },
+    };
+    const s = await qbSynth("5.2.3", torrents);
+    const store = memoryPauseStore();
+    try {
+      const d = new QbDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
+      await d.poll();
+      await d.command({ kind: "pauseAll" });
+      expect(hashesOf(s, "stop")).toEqual(["a"]);
+      torrents.a.state = "stoppedDL";
+      await d.poll();
+      torrents.c.state = "checkingResumeData";
+      await d.poll();
+      torrents.c.state = "stoppedDL";
+      await d.poll();
+      expect(hashesOf(s, "stop")).toEqual(["a"]);
+      // m was started: after the move it loads — now the pause stops and holds it
+      torrents.m.state = "stalledDL";
+      await d.poll();
+      expect(hashesOf(s, "stop")).toEqual(["a", "m"]);
+      expect(await store.load()).toEqual({ paused: true, keys: ["a", "m"] });
     } finally {
       await s.close();
     }

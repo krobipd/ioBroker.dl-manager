@@ -299,8 +299,10 @@ describe("rTorrent driver on the recorded pause, hash check and held magnet", ()
       try {
         await new RtDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store }).poll();
         const h = hashOf(version, "held", "38B12B1A");
-        expect(sent(s)).toEqual([`multicall d.custom.set ${h} dlm_held `]);
-        expect((await store.load()).keys).toEqual([h]);
+        // the recorded rTorrent was not paused: what else it runs is stopped as well
+        expect(sent(s)[0]).toBe(`multicall d.custom.set ${h} dlm_held `);
+        expect(sent(s).filter(c => c.startsWith("d.start") || c.endsWith(h))).toEqual([]);
+        expect((await store.load()).keys).toContain(h);
       } finally {
         await s.close();
       }

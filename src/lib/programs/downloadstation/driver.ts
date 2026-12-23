@@ -20,8 +20,7 @@ const FINISHED: ReadonlySet<string> = new Set(["finished", "seeding", "paused:do
  * answer behind it (cmeans/mcp-synology, DSM 7.2.2). Download Station has no pause for everything: the adapter makes it
  * from the pause per task. A pause on a task that is still starting can come undone — DSM answers ok and the task loads
  * again, mostly within a second; a second pause held in all 69 cases measured (cmeans spec, #243, DSM 7.1–7.4.1). So a
- * task the adapter paused that runs again within the next two polls is paused once more and does not end the pause for
- * everything. Download Station adds a link running and names no task (`create` answers success alone): while the pause
+ * task the adapter paused that runs again within the next two polls is paused once more. Download Station adds a link running and names no task (`create` answers success alone): while the pause
  * holds, the next poll pauses the new running tasks. Remove takes a task out of the list with `force_complete=false` —
  * Download Station never deletes a finished task's files; an unfinished one's partial data it discards itself
  * (cmeans spec, DSM 7.1 and 7.2.2), so it keeps the files of a finished task only and deletes those of an unfinished one
@@ -238,7 +237,7 @@ export class DsDriver implements ProgramDriver {
    * The paused tasks this poll still watches: a gone one is forgotten, one that runs again is paused once more.
    *
    * @param tasks this poll's tasks
-   * @returns the ids paused again — they do not count as started by the user
+   * @returns the ids paused again — not newly started ones the pause has to hold
    */
   private async pauseAgain(tasks: readonly DsTask[]): Promise<Set<string>> {
     const again: string[] = [];

@@ -229,16 +229,15 @@ describe("Tribler driver — a stop right after the add", () => {
     }
   });
 
-  it("ends the pause when the user starts the download himself after it was stopped again", async () => {
-    // after the second stop the download runs once more: that is the user's start now
+  it("stops the download each time it runs during the pause, and holds it (K4)", async () => {
     const { later, paused, store } = await addWhilePaused("8.4.2", [
       "lost-early-stop",
       "lost-running",
       "lost-early-stop",
     ]);
-    expect(later).toHaveLength(1);
-    expect(paused).toEqual([true, true, false]);
-    expect(await store.load()).toEqual({ paused: false, keys: [] });
+    expect(later).toHaveLength(2);
+    expect(paused).toEqual([true, true, true]);
+    expect((await store.load()).keys).toContain(hashOf("8.4.2", "stopped.bin"));
   });
 });
 
@@ -246,12 +245,19 @@ describe("Tribler driver — a stop right after the add", () => {
  * @param infohash the key
  * @param status Tribler's status name
  * @param progress 0…1
+ * @param marked Tribler's mark `user_stopped`: set by a stop, taken away by a start
  * @returns a download in the shape of `GET /api/downloads`
  */
-const row = (infohash: string, status: string, progress = 0.5): Record<string, unknown> => ({
+const row = (
+  infohash: string,
+  status: string,
+  progress = 0.5,
+  marked = status === "STOPPED",
+): Record<string, unknown> => ({
   infohash,
   name: infohash,
   status,
+  user_stopped: marked,
   progress,
   size: 1000,
   speed_down: status === "DOWNLOADING" ? 100 : 0,
@@ -289,7 +295,7 @@ async function tblSynth(state: SynthState): Promise<Awaited<ReturnType<typeof st
 }
 
 describe("Tribler driver details", () => {
-  it("stops every running download, one waiting for its circuits too, which then never ends the pause", async () => {
+  it("stops every running download, one waiting for its circuits too, and again when that stop was lost", async () => {
     const [a, b, c, e] = ["a", "b", "c", "e"].map(x => x.repeat(40));
     const state: SynthState = {
       downloads: [row(a, "DOWNLOADING"), row(b, "STOPPED"), row(c, "EXIT_NODES"), row(e, "STOPPED_ON_ERROR")],
@@ -301,11 +307,17 @@ describe("Tribler driver details", () => {
       await d.poll();
       await d.command({ kind: "pauseAll" });
       expect(patches(s)).toEqual([`${a} stop`, `${c} stop`]);
-      // a stopped; c still without its handle, then running with it: stopped again, the pause holds
-      state.downloads = [row(a, "STOPPED"), row(b, "STOPPED"), row(c, "EXIT_NODES"), row(e, "STOPPED_ON_ERROR")];
+      // a stopped; c still without its handle, then running with it: its stop was lost and goes out again
+      const later = (status: string): unknown[] => [
+        row(a, "STOPPED"),
+        row(b, "STOPPED"),
+        row(c, status, 0.5, true),
+        row(e, "STOPPED_ON_ERROR"),
+      ];
+      state.downloads = later("EXIT_NODES");
       expect((await d.poll()).status.paused).toBe(true);
       expect((await d.poll()).status.paused).toBe(true);
-      state.downloads = [row(a, "STOPPED"), row(b, "STOPPED"), row(c, "METADATA"), row(e, "STOPPED_ON_ERROR")];
+      state.downloads = later("METADATA");
       expect((await d.poll()).status.paused).toBe(true);
       expect(patches(s)).toEqual([`${a} stop`, `${c} stop`, `${c} stop`]);
       await d.command({ kind: "resumeAll" });
@@ -339,46 +351,98 @@ describe("Tribler driver details", () => {
     }
   });
 
-  it("stops a download waiting for its circuits again only while the pause holds, and forgets one that is gone", async () => {
-    const [a, c, g] = ["a", "c", "g"].map(x => x.repeat(40));
-    const state: SynthState = { downloads: [row(a, "DOWNLOADING"), row(c, "EXIT_NODES"), row(g, "CIRCUITS")] };
+  it("stops a lost stop of the user again during the pause without holding it, and leaves it alone outside", async () => {
+    // u: the user stopped it in Tribler before its handle was there, and Tribler runs it anyway (8.4.2 `lost-early-stop`)
+    const [a, u] = ["a", "u"].map(x => x.repeat(40));
+    const state: SynthState = { downloads: [row(a, "DOWNLOADING"), row(u, "DOWNLOADING", 0.5, true)] };
     const s = await tblSynth(state);
+    const store = memoryPauseStore();
     try {
-      const d = new TblDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: memoryPauseStore() });
+      const d = new TblDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
       await d.poll();
+      expect(patches(s)).toEqual([]);
       await d.command({ kind: "pauseAll" });
-      expect(patches(s)).toEqual([`${a} stop`, `${c} stop`, `${g} stop`]);
-      // g leaves the list while it has no handle: nothing to stop again
-      state.downloads = [row(a, "STOPPED"), row(c, "EXIT_NODES")];
-      expect((await d.poll()).status.paused).toBe(true);
-      // the user starts a himself: the pause ends while c still waits for its circuits
-      state.downloads = [row(a, "DOWNLOADING"), row(c, "EXIT_NODES")];
-      expect((await d.poll()).status.paused).toBe(false);
-      // c runs with its handle now, outside the pause — it is left alone
-      state.downloads = [row(a, "DOWNLOADING"), row(c, "DOWNLOADING")];
-      expect((await d.poll()).status.paused).toBe(false);
-      expect(patches(s)).toHaveLength(3);
+      state.downloads = [row(a, "STOPPED"), row(u, "DOWNLOADING", 0.5, true)];
+      await d.poll();
+      expect(patches(s)).toEqual([`${a} stop`, `${u} stop`]);
+      expect(await store.load()).toEqual({ paused: true, keys: [a] });
     } finally {
       await s.close();
     }
   });
 
-  it("ends the pause when the user starts a download the pause stopped with its handle", async () => {
+  it("pauses one download again whose stop was lost, until the user starts it", async () => {
     const a = "a".repeat(40);
-    const state: SynthState = { downloads: [row(a, "SEEDING", 1)] };
+    const state: SynthState = { downloads: [row(a, "CIRCUITS")] };
     const s = await tblSynth(state);
     try {
-      const d = new TblDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: memoryPauseStore() });
+      const d = new TblDriver(cfg(s.baseUrl), { ...timers, log });
       await d.poll();
-      await d.command({ kind: "pauseAll" });
-      state.downloads = [row(a, "STOPPED", 1)];
-      expect((await d.poll()).status.paused).toBe(true);
-      state.downloads = [row(a, "SEEDING", 1)];
-      expect((await d.poll()).status.paused).toBe(false);
+      await d.command({ kind: "pause", key: a });
+      state.downloads = [row(a, "CIRCUITS", 0.5, true)];
+      await d.poll();
+      expect(patches(s)).toEqual([`${a} stop`]);
+      state.downloads = [row(a, "DOWNLOADING", 0.5, true)];
+      await d.poll();
+      expect(patches(s)).toEqual([`${a} stop`, `${a} stop`]);
+      // started in Tribler, then stopped there before its handle was back: no longer the adapter's stop
+      state.downloads = [row(a, "DOWNLOADING")];
+      await d.poll();
+      state.downloads = [row(a, "DOWNLOADING", 0.5, true)];
+      await d.poll();
+      expect(patches(s)).toHaveLength(2);
     } finally {
       await s.close();
     }
   });
+
+  it("stops and holds a download the user starts during the pause (K4)", async () => {
+    const [a, b] = ["a", "b"].map(x => x.repeat(40));
+    const state: SynthState = { downloads: [row(a, "SEEDING", 1), row(b, "STOPPED")] };
+    const s = await tblSynth(state);
+    const store = memoryPauseStore();
+    try {
+      const d = new TblDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
+      await d.poll();
+      await d.command({ kind: "pauseAll" });
+      state.downloads = [row(a, "STOPPED", 1), row(b, "STOPPED")];
+      expect((await d.poll()).status.paused).toBe(true);
+      // b waits for its circuits: 8.2 and later tell that nobody stopped it
+      state.downloads = [row(a, "SEEDING", 1), row(b, "CIRCUITS")];
+      expect((await d.poll()).status.paused).toBe(true);
+      expect(patches(s)).toEqual([`${a} stop`, `${a} stop`, `${b} stop`]);
+      expect(await store.load()).toEqual({ paused: true, keys: [a, b] });
+    } finally {
+      await s.close();
+    }
+  });
+
+  for (const status of ["HASHCHECKING", "MOVING", "CIRCUITS"]) {
+    it(`leaves a download alone in ${status} that may have been stopped before, until it runs (K4)`, async () => {
+      // m: 8.4 marks it as stopped; o: 8.0.7 has no such mark
+      const [m, o] = ["c", "d"].map(x => x.repeat(40));
+      const old = (st: string): Record<string, unknown> => {
+        const { user_stopped: _, ...rest } = row(o, st);
+        return rest;
+      };
+      const state: SynthState = { downloads: [row(m, status, 0.5, true), old(status)] };
+      const s = await tblSynth(state);
+      const store = memoryPauseStore();
+      try {
+        const d = new TblDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
+        await d.poll();
+        await d.command({ kind: "pauseAll" });
+        await d.poll();
+        expect(patches(s)).toEqual([]);
+        state.downloads = [row(m, "STOPPED"), old("DOWNLOADING")];
+        await d.poll();
+        expect(patches(s)).toEqual([`${o} stop`]);
+        expect(await store.load()).toEqual({ paused: true, keys: [o] });
+      } finally {
+        await s.close();
+      }
+    });
+  }
 
   it("writes the whole libtorrent section back with one rate changed — 8.0.7 keeps only what the body carries", async () => {
     const settings = loadFixture("tribler", "8.0.7", "empty", "settings").body as {

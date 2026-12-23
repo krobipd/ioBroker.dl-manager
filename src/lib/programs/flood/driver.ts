@@ -5,7 +5,7 @@ import type { Capability, Command, DriverDeps, ProgramConfig, ProgramDriver, Pro
 import { ProgramVersion } from "../../core/version";
 import { errText } from "../../err-text";
 import { FloodClient } from "./client";
-import { behindDeluge, isLoading, isRunning, limitBps, settingsIn, toSnapshot, type FloodTorrent } from "./map";
+import { behindDeluge, isRunning, limitBps, settingsIn, toSnapshot, type FloodTorrent } from "./map";
 
 /** The two limits the commands change (B/s, 0 = unlimited — shared/types/ClientSettings.ts; KiB/s behind Deluge). */
 type LimitKey = "throttleGlobalDownSpeed" | "throttleGlobalUpSpeed";
@@ -125,10 +125,9 @@ export class FloodDriver implements ProgramDriver {
     const list = await this.torrents();
     const settings = await this.readSettings();
     this.running = list.filter(([, t]) => isRunning(t)).map(([h]) => h);
-    const loading = new Set(list.filter(([, t]) => isLoading(t)).map(([h]) => h));
     const debug = (m: string): void => this.deps.log.debug(m);
     const paused = await this.pause.observe(
-      loading,
+      new Set(this.running),
       new Set(list.map(([h]) => h)),
       k => this.client.send("POST", "/torrents/stop", { hashes: [k] }),
       (k, err) => debug(`flood: ${k} not paused — ${errText(err)}`),

@@ -44,26 +44,26 @@ For details and how to disable it, see the [Sentry plugin documentation](https:/
 - **ioBroker Admin >= 8.3.27**
 - At least one of the supported download programs, reachable from the ioBroker host
 
-| Program          | Tested with                                                                                        | Access                                                                 |
-| ---------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| JDownloader 2    | build 48637 (local API), My.JDownloader                                                            | local API without password, or your My.JDownloader e-mail and password |
-| qBittorrent      | 4.6.7, 5.1.4, 5.2.3                                                                                | user and password, or API key (5.2 and later)                          |
-| Transmission     | 4.0.6, 4.1.3                                                                                       | user and password (if set in Transmission)                             |
-| Deluge           | 2.1.1, 2.2.0                                                                                       | web UI password                                                        |
-| SABnzbd          | 4.5.5, 5.1.3                                                                                       | API key                                                                |
-| NZBGet           | 24.8, 26.3                                                                                         | control user and password                                              |
-| aria2            | 1.37.0                                                                                             | RPC secret                                                             |
-| pyLoad-ng        | 0.5.0b3.dev101                                                                                     | API key, or user and password                                          |
-| rqbit            | 8.1.1, 9.1.0                                                                                       | user and password, if rqbit asks for one                               |
-| rTorrent         | 0.9.8, 0.16.25                                                                                     | the login of the web server in front of it, if it asks for one         |
-| Tribler          | 8.0.7, 8.4.2                                                                                       | API key                                                                |
-| Flood            | 4.11.0 in front of Transmission; 4.16.4 in front of rTorrent, qBittorrent, Transmission and Deluge | Flood's own user and password, if it asks for one                      |
-| Vuze             | 5.7.6.0 with Web Remote 0.6.5                                                                      | user and password of Web Remote                                        |
-| µTorrent         | µTorrent Server 3.3 (build 30470)                                                                  | user and password of the Web UI                                        |
-| Hadouken         | 5.2.0                                                                                              | user and password                                                      |
-| Download Station | answers published by others: DSM 7.2.2 with Download Station 4.1, DSM 6.2 with 3.8                 | DSM user and password                                                  |
-| NZBVortex        | answers published by others: its API documentation 1.7 and Sonarr logs                             | API key                                                                |
-| Freebox          | answers published by others: Radarr logs and Free's API documentation                              | confirmed once on the Freebox's display                                |
+| Program          | Tested with                                                                                                   | Access                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| JDownloader 2    | build 48637 (local API), My.JDownloader                                                                       | local API without password, or your My.JDownloader e-mail and password |
+| qBittorrent      | 4.6.7, 5.1.4, 5.2.3, 5.3.1                                                                                    | user and password, or API key (5.2 and later)                          |
+| Transmission     | 4.0.6, 4.1.3, 4.1.5                                                                                           | user and password (if set in Transmission)                             |
+| Deluge           | 2.1.1, 2.2.0                                                                                                  | web UI password                                                        |
+| SABnzbd          | 4.5.5, 5.1.3, 5.2.0                                                                                           | API key                                                                |
+| NZBGet           | 24.8, 26.3                                                                                                    | control user and password                                              |
+| aria2            | 1.37.0                                                                                                        | RPC secret                                                             |
+| pyLoad-ng        | 0.5.0b3.dev101                                                                                                | API key, or user and password                                          |
+| rqbit            | 8.1.1, 9.1.0                                                                                                  | user and password, if rqbit asks for one                               |
+| rTorrent         | 0.9.8, 0.16.25, 0.16.29                                                                                       | the login of the web server in front of it, if it asks for one         |
+| Tribler          | 8.0.7, 8.4.2                                                                                                  | API key                                                                |
+| Flood            | 4.11.0 in front of Transmission; 4.16.4 and 4.20.1 in front of rTorrent, qBittorrent, Transmission and Deluge | Flood's own user and password, if it asks for one                      |
+| Vuze             | 5.7.6.0 with Web Remote 0.6.5                                                                                 | user and password of Web Remote                                        |
+| µTorrent         | µTorrent Server 3.3 (build 30470)                                                                             | user and password of the Web UI                                        |
+| Hadouken         | 5.2.0                                                                                                         | user and password                                                      |
+| Download Station | answers published by others: DSM 7.2.2 with Download Station 4.1, DSM 6.2 with 3.8                            | DSM user and password                                                  |
+| NZBVortex        | answers published by others: its API documentation 1.7 and Sonarr logs                                        | API key                                                                |
+| Freebox          | answers published by others: Radarr logs and Free's API documentation                                         | confirmed once on the Freebox's display                                |
 
 Each version named on its own in this table was started in a container and put into each status it can reach; the
 adapter's tests run against those recorded answers. Download Station runs only on Synology hardware, NZBVortex only on
@@ -156,7 +156,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Changed: a download has no remove datapoint while its program cannot remove it as the switch says
 - Changed: requires js-controller 8.0.2 and admin 8.3.27
 - Changed: torrents show the same status in every program: waiting without speed, checking without metadata; a paused program shows its unfinished downloads as paused
-- Changed: while a program is paused, a download added in it or resumed on its own waits until the pause ends, in every program
+- Changed: while a program is paused, a download added, resumed or started in it waits until the pause ends, in every program
 - Changed: the error of a download is filled only when it failed, with Unknown when the program names no reason; tracker messages of a running torrent no longer show
 - Changed: time left shows only while a download loads, the finish time only once it is finished, and the ratio stays empty while nothing is loaded, in every program
 - Fixed: a password or API key typed into a program's dialog no longer appears in the log
@@ -169,6 +169,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: the log line of pause all names a program that refused apart from one that was not reachable
 - Fixed: a script testing a connection gets the error as its answer when the test itself fails
 - Fixed: pausing a download that already stands or resuming one that already runs is no longer an error with some programs
+- Fixed: a download forced in NZBGet during its pause shows as downloading instead of paused
 - Fixed: NZBGet sizes no longer count repair files it holds back, and rTorrent labels set in ruTorrent show with their spaces and special characters
 
 ### 0.5.0 (2026-11-19) — stable

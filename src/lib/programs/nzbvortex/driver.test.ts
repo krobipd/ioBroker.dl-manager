@@ -295,13 +295,20 @@ describe("NZBVortex driver", () => {
     expect((await driver.poll()).status.paused).toBe(false);
   });
 
-  it("ends the pause when the user starts one of its NZBs in NZBVortex himself", async () => {
+  it("stops an NZB again that the user starts in NZBVortex during the pause, and resumes it with the others (K4)", async () => {
     await start();
     await driver.poll();
     await driver.command({ kind: "pauseAll" });
     expect((await driver.poll()).status.paused).toBe(true);
-    state.started = ["11"];
-    expect((await driver.poll()).status.paused).toBe(false);
+    // 13 the user had paused before
+    state.started = ["13"];
+    const from = server.calls.length;
+    const s = await driver.poll();
+    expect([s.status.paused, s.items.find(i => i.key === "13")?.status]).toEqual([true, "paused"]);
+    expect(paths(from)).toContain("/api/nzb/13/pause");
+    const back = server.calls.length;
+    await driver.command({ kind: "resumeAll" });
+    expect(paths(back)).toEqual(["/api/nzb", "/api/nzb/11/resume", "/api/nzb/12/resume", "/api/nzb/13/resume"]);
   });
 
   it("pauses what it can when one NZB refuses the pause", async () => {

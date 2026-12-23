@@ -443,10 +443,12 @@ describe("µTorrent's answers", () => {
 });
 
 describe("µTorrent's driver — a torrent added during the pause", () => {
-  it("takes the first poll after a start as the list a new torrent is told by, and pauses every new one that runs", async () => {
+  it("pauses what the first poll after a start lists as running, and every one that comes later (K4)", async () => {
     const rows = (st: UtState["state"]): [string, number][] =>
       (loadFixture("utorrent", VERSION, st, "list").body as { torrents: [string, number][] }).torrents;
     const known = new Set(rows("downloading").map(([hash]) => hash));
+    const before = rows("downloading").filter(([, status]) => runs(status));
+    expect(before.length).toBeGreaterThan(0);
     const fresh = rows("running").filter(([hash, status]) => !known.has(hash) && runs(status));
     expect(fresh.length).toBeGreaterThan(1);
     const state: UtState = { state: "downloading" };
@@ -456,11 +458,11 @@ describe("µTorrent's driver — a torrent added during the pause", () => {
       const d = new UtDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
       await d.command({ kind: "add", url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" });
       await d.poll();
-      expect(s.calls.some(c => c.query.includes("action=pause"))).toBe(false);
+      expect((await store.load()).keys).toEqual(before.map(([hash]) => hash));
       state.state = "running";
       const items = new Map((await d.poll()).items.map(i => [i.key, i.status]));
-      expect((await store.load()).keys).toEqual(fresh.map(([hash]) => hash));
-      expect(s.calls.filter(c => c.query.includes("action=pause&hash="))).toHaveLength(fresh.length);
+      expect((await store.load()).keys).toEqual([...before, ...fresh].map(([hash]) => hash));
+      expect(s.calls.filter(c => c.query.includes("action=pause&hash="))).toHaveLength(before.length + fresh.length);
       for (const [hash] of fresh) {
         expect(["paused", "completed"]).toContain(items.get(hash));
       }

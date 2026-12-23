@@ -399,10 +399,10 @@ describe("Download Station driver", () => {
     state.list = withStatus(listOf("4.1-5012", "running"), "dbid_1", "paused");
     s = await driver.poll();
     expect([s.status.paused, pauses()]).toEqual([true, 2]);
-    // later the user starts it in Download Station: the pause for everything ends
+    // later the user starts it in Download Station: the pause holds and stops it again
     state.list = undefined;
     s = await driver.poll();
-    expect([s.status.paused, pauses()]).toEqual([false, 2]);
+    expect([s.status.paused, s.items[0].status, pauses()]).toEqual([true, "paused", 3]);
   });
 
   it("pauses a single task again when its pause came undone, as with the pause for everything", async () => {
@@ -593,7 +593,7 @@ describe("Download Station driver", () => {
     expect(s.items.find(i => i.key === "dbid_3")?.status).toBe("checking");
   });
 
-  it("holds the first task that comes new after an add made before the first poll, and asks nothing before", async () => {
+  it("stops what the first poll after a start lists as running, then the task added before it", async () => {
     await start();
     await driver.close();
     driver = new DsDriver(cfg(server.baseUrl), {
@@ -602,14 +602,16 @@ describe("Download Station driver", () => {
       pauseStore: memoryPauseStore({ paused: true, keys: [] }),
     });
     await driver.command({ kind: "add", url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" });
-    // the first poll cannot tell a new task from an old one, the second lists none that is new
-    expect((await driver.poll()).complete).toBe(true);
+    // dbid_1 was started while the adapter was away
+    expect((await driver.poll()).status.paused).toBe(true);
+    const running = withStatus(listOf("4.1-5012", "running"), "dbid_1", "paused");
+    state.list = running;
     await driver.poll();
-    const running = listOf("4.1-5012", "running");
-    const added = { ...running.data.tasks[0], id: "dbid_3", title: "added" };
+    const added = { ...running.data.tasks[0], id: "dbid_3", title: "added", status: "downloading" };
     state.list = { ...running, data: { ...running.data, tasks: [...running.data.tasks, added] } };
     const s = await driver.poll();
     expect(server.calls.filter(c => formOf(c).get("method") === "pause").map(c => formOf(c).get("id"))).toEqual([
+      "dbid_1",
       "dbid_3",
     ]);
     expect(s.items.find(i => i.key === "dbid_3")?.status).toBe("paused");

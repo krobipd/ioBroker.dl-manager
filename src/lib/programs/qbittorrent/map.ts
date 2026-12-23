@@ -136,15 +136,18 @@ export class MaindataState {
 }
 
 /**
+ * What the emulated pause stops. qBittorrent names a check and a move before it names a stop (torrentimpl.cpp
+ * `updateState`, 4.6.7): such a torrent may have been stopped before and is left alone until it runs.
+ *
  * @param m the merged state
- * @returns hashes of the torrents that run, wait or seed (not stopped, not failed)
+ * @returns hashes of the torrents that load, wait or seed (not stopped, not failed, not only checked or moved)
  */
 export function qbRunning(m: MaindataState): Set<string> {
   return new Set(
     Object.entries(m.torrents)
       .filter(([, t]) => {
         const s = asText(t.state);
-        return !STOPPED.test(s) && s !== "error" && s !== "missingFiles";
+        return !STOPPED.test(s) && !s.startsWith("checking") && !["moving", "error", "missingFiles"].includes(s);
       })
       .map(([hash]) => hash),
   );

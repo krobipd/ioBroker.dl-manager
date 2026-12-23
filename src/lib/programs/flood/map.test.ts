@@ -1,15 +1,6 @@
 import { loadFixture } from "../../../../test/helpers/fixtures";
 import { RATIO_INFINITE } from "../../core/model";
-import {
-  isLoading,
-  isRunning,
-  limitBps,
-  mapFloodStatus,
-  rawStatus,
-  statusTable,
-  toSnapshot,
-  type FloodTorrent,
-} from "./map";
+import { isRunning, limitBps, mapFloodStatus, rawStatus, statusTable, toSnapshot, type FloodTorrent } from "./map";
 
 /** Every recorded Flood version and backend (test/fixtures/flood). */
 const VERSIONS = [
@@ -18,6 +9,7 @@ const VERSIONS = [
   "4.16.4-qbittorrent",
   "4.16.4-rtorrent",
   "4.16.4-transmission",
+  "4.20.1-deluge",
   "4.20.1-qbittorrent",
   "4.20.1-rtorrent",
   "4.20.1-transmission",
@@ -286,23 +278,23 @@ describe("Flood snapshot", () => {
 
   it("reads Deluge's move, which Flood passes on as an error with the message OK", () => {
     const moving = { status: ["error", "complete", "inactive"], message: "OK" };
-    expect([rawStatus(moving), isRunning(moving)]).toEqual(["moving", true]);
+    expect([rawStatus(moving), isRunning(moving)]).toEqual(["moving", false]);
   });
 });
 
 describe("Flood and the emulated pause", () => {
-  it("stops a check too, but takes only a loading or seeding torrent as the user's start", () => {
+  it("stops what loads or seeds, never one that is only checked — it may have been stopped before", () => {
     // qBittorrent lists a torrent added stopped as `checking` first
     const late = byName("4.16.4-qbittorrent", "added-stopped")["late.bin"];
     expect(late.status).toEqual(["checking"]);
-    expect([isRunning(late), isLoading(late)]).toEqual([true, false]);
+    expect(isRunning(late)).toBe(false);
     const q = byName("4.16.4-qbittorrent", "added-stopped");
     expect([isRunning(q["gone.bin"]), isRunning(q["stopped.bin"]), isRunning(q["queued.bin"])]).toEqual([
       false,
       false,
       true,
     ]);
-    expect([isLoading(q["queued.bin"]), isLoading(q["done.bin"])]).toEqual([true, true]);
+    expect(isRunning(q["done.bin"])).toBe(true);
     // an error that stopped the torrent is never one to stop and resume
     const rt = byName("4.16.4-rtorrent", "missing");
     expect([isRunning(rt["gone.bin"]), isRunning(rt["check.bin"])]).toEqual([false, true]);

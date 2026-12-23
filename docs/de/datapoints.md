@@ -89,7 +89,7 @@ Das Gemerkte übersteht einen Neustart des Adapters.
 
 Beides sieht gleich aus: Solange ein Programm pausiert ist, zeigen seine unfertigen Downloads `paused`. Ein Download, der
 inzwischen über den Adapter oder im Programm selbst dazukommt, wartet, bis das Programm weiterläuft, ebenso einer, den du
-einzeln fortsetzt. Wo der Adapter die Pause macht, beendet sie ein im Programm selbst gestarteter angehaltener Download.
+einzeln fortsetzt oder startest.
 pyLoad lädt die Dateien, an denen es gerade ist, noch fertig, bevor es steht.
 
 ## `<programm>-<stück>.downloads.<download>` — ein Download

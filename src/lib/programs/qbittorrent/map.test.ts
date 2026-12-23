@@ -202,7 +202,23 @@ describe("qBittorrent snapshot from the recorded answers", () => {
     expect(statuses("v5.2.3", { session_state: true })).toMatchObject(running);
   });
 
-  it("does not count failed or paused (4.x) torrents as running", () => {
+  it("reads the recorded session pause of 5.3.1 — a torrent started or forced meanwhile waits too", () => {
+    for (const state of ["session-paused", "paused-single-started", "paused-single-forced"]) {
+      const m = new MaindataState();
+      m.apply(maindata("5.3.1", state));
+      const s = toSnapshot("v5.3.1", m, true, () => undefined);
+      expect(s.status, state).toMatchObject({ paused: true, downloadBps: 0 });
+      expect(Object.fromEntries(s.items.map(i => [i.name, i.status])), state).toMatchObject({
+        "big.bin": "paused",
+        "queued.bin": "paused",
+        "stopped.bin": "paused",
+        "done.bin": "completed",
+        "gone.bin": "failed",
+      });
+    }
+  });
+
+  it("does not count failed, paused (4.x), checked or moved torrents as running", () => {
     const m = new MaindataState();
     m.apply({
       full_update: true,
@@ -211,6 +227,9 @@ describe("qBittorrent snapshot from the recorded answers", () => {
         f: { state: "missingFiles" },
         p: { state: "pausedDL" },
         u: { state: "pausedUP" },
+        c: { state: "checkingUP" },
+        d: { state: "checkingResumeData" },
+        m: { state: "moving" },
         r: { state: "downloading" },
       },
     });

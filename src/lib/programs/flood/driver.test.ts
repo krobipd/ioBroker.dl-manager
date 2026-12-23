@@ -353,13 +353,15 @@ describe("Flood driver — emulated pause", () => {
         start: false,
       });
       expect(await store.load()).toEqual({ paused: true, keys: [late] });
-      const paused: boolean[] = [];
-      // qBittorrent lists it `checking` first, then stopped; started by the user it downloads
+      const stopsOfLate: number[] = [];
+      // qBittorrent lists it `checking` first, then stopped; started by the user it downloads, and the pause stops it
       for (const st of ["added-stopped", "all-stopped", "resumed"]) {
         state.torrents = st;
-        paused.push((await d.poll()).status.paused);
+        const snap = await d.poll();
+        expect([snap.status.paused, snap.items.find(i => i.key === late)?.status], st).toEqual([true, "paused"]);
+        stopsOfLate.push(sent(s, "/api/torrents/stop").filter(([h]) => h === late).length);
       }
-      expect(paused).toEqual([true, true, false]);
+      expect(stopsOfLate).toEqual([0, 0, 1]);
     } finally {
       await s.close();
     }
@@ -379,9 +381,12 @@ describe("Flood driver — emulated pause", () => {
       await d.command({ kind: "add", url: "http://seed:8080/late.torrent" });
       state.torrents = "added-stopped";
       expect((await d.poll()).status.paused).toBe(true);
-      expect(await store.load()).toEqual({ paused: true, keys: [late] });
+      // the recorded rTorrent was not paused: what else it runs is held as well
+      const { keys } = await store.load();
+      expect(keys).toContain(late);
+      expect(sent(s, "/api/torrents/stop").flat()).not.toContain(late);
       await d.command({ kind: "resumeAll" });
-      expect(sent(s, "/api/torrents/start")).toEqual([[late]]);
+      expect(sent(s, "/api/torrents/start")).toEqual([keys]);
     } finally {
       await s.close();
     }
@@ -652,13 +657,19 @@ describe("Flood driver — an add and the pause", () => {
   });
 
   it("holds the next new stopped torrent when Flood's add answers nothing at all", async () => {
-    const s = await floodServer("4.16.4-rtorrent", { torrents: "finished", add: { status: 202, body: "" } });
+    const v = "4.16.4-rtorrent";
+    const late = hashes(v, "added-stopped")["late.bin"];
+    const state: FloodState = { torrents: "finished", add: { status: 202, body: "" } };
+    const s = await floodServer(v, state);
     const store = memoryPauseStore({ paused: true, keys: [] });
     try {
       const d = new FloodDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
       await d.poll();
       await d.command({ kind: "add", url: "http://seed:8080/late.torrent" });
-      expect(await store.load()).toEqual({ paused: true, keys: [] });
+      expect((await store.load()).keys).not.toContain(late);
+      state.torrents = "added-stopped";
+      await d.poll();
+      expect((await store.load()).keys).toContain(late);
     } finally {
       await s.close();
     }

@@ -240,6 +240,34 @@ describe("Transmission driver details", () => {
     }
   });
 
+  it("leaves a torrent alone that is only checked — one the user had stopped stands again after it (K4)", async () => {
+    // 1 waits for its check, 2 is checked — Transmission names no stop beside them
+    const list = (c: number, d: number): unknown => ({
+      torrents: [
+        { hash_string: "a", status: 0 },
+        { hash_string: "c", status: c },
+        { hash_string: "d", status: d },
+      ],
+    });
+    const state: Record<string, unknown> = { torrent_get: list(1, 2) };
+    const s = await trSynth(state);
+    const store = memoryPauseStore();
+    try {
+      const d = new TrDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
+      await d.poll();
+      await d.command({ kind: "pauseAll" });
+      await d.poll();
+      expect(bodies(s, "torrent_stop")).toEqual([]);
+      // c had been stopped before, d loads after its check: now the pause stops and holds it
+      state.torrent_get = list(0, 4);
+      expect((await d.poll()).status.paused).toBe(true);
+      expect(bodies(s, "torrent_stop")).toEqual([{ ids: ["d"] }]);
+      expect(await store.load()).toEqual({ paused: true, keys: ["d"] });
+    } finally {
+      await s.close();
+    }
+  });
+
   it("switches a limit off without overwriting it, and never sends a limit below 1", async () => {
     const s = await trSynth({});
     try {

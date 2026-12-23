@@ -109,7 +109,9 @@ export class TrDriver implements ProgramDriver {
     // download 1): XMWebUIPlugin.java `getDownloads(ids, false)` leaves them out — run 43682528277 kept one at 4
     const stoppable = (t: Record<string, unknown>): boolean =>
       this.type !== "vuze" || t.metadata_percent_complete !== 0;
-    this.running = hashes.filter((_, i) => torrents[i].status !== 0 && stoppable(torrents[i]));
+    // what the global pause stops: neither a stopped torrent (0) nor one that waits for a check or is checked (1, 2) —
+    // Transmission does not tell whether that one was stopped before; it is left alone until it runs
+    this.running = hashes.filter((_, i) => ![0, 1, 2].includes(Number(torrents[i].status)) && stoppable(torrents[i]));
     const paused = await this.pause.observe(
       new Set(this.running),
       new Set(hashes),
