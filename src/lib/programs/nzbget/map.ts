@@ -57,6 +57,9 @@ export const statusTable = [
   ...FAILED.map(s => [`h:${s}`, "failed"] as const),
 ] as const satisfies readonly (readonly [string, Status])[];
 
+/** From this priority on NZBGet loads a job through its pause (`FORCE_PRIORITY`, daemon/queue/DownloadInfo.h). */
+const FORCE_PRIORITY = 900;
+
 /** The table as a lookup (the globalPause row is decided in {@link mapNzbStatus}). */
 const BY_RAW: ReadonlyMap<string, Status> = new Map<string, Status>(statusTable);
 
@@ -113,10 +116,12 @@ export function toSnapshot(
     const without = (bytes: number | null): number | null => (bytes === null ? null : Math.max(0, bytes - spare));
     const size = without(hiLo(g.FileSizeHi, g.FileSizeLo));
     const left = without(hiLo(g.RemainingSizeHi, g.RemainingSizeLo));
+    // any other job NZBGet still lists as DOWNLOADING only lets its last articles run out
+    const forced = raw === "DOWNLOADING" && (num(g.MaxPriority) ?? 0) >= FORCE_PRIORITY;
     items.push({
       key: String(id),
       name: asText(g.NZBName) || String(id),
-      status: mapNzbStatus(`q:${raw}${paused ? ":globalPause" : ""}`, debug),
+      status: mapNzbStatus(`q:${raw}${paused && !forced ? ":globalPause" : ""}`, debug),
       sizeBytes: size,
       doneBytes: doneOf(size, left),
       speedBps: null,

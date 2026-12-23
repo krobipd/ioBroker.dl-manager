@@ -51,6 +51,18 @@ describe("NZBGet snapshot from the recorded answers", () => {
       expect(snap("postprocessing").items.find(i => i.name === "small")?.status).toBe("postprocessing");
     });
 
+    it(`shows a job started in the paused program waiting and one forced past the pause loading, ${version}`, () => {
+      const statuses = (state: string): Record<string, string> =>
+        Object.fromEntries(snap(state).items.map(i => [i.name, i.status]));
+      expect(snap("paused-single-forced").status.paused).toBe(true);
+      expect(statuses("paused-single-started")).toMatchObject({ big: "paused", queued: "paused", stopped: "paused" });
+      expect(statuses("paused-single-forced")).toMatchObject({
+        big: "paused",
+        queued: "downloading",
+        stopped: "paused",
+      });
+    });
+
     it(`hides a deleted job, ${version}`, () => {
       expect(snap("removed").items.some(i => i.name === "stopped")).toBe(false);
     });
