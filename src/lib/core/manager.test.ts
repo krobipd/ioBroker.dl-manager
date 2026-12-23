@@ -891,6 +891,13 @@ describe("objectPauseStore", () => {
       paused: true,
       keys: ["h1", "h2"],
     });
+    // what a resume that broke off started already runs on after a restart
+    await store.save({ paused: true, keys: ["h2"], started: ["h1"] });
+    expect(await objectPauseStore(a, `${NS}.qbittorrent-nas.paused`).load()).toEqual({
+      paused: true,
+      keys: ["h2"],
+      started: ["h1"],
+    });
   });
 });
 

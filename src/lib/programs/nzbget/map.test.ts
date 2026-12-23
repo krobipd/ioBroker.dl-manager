@@ -63,6 +63,15 @@ describe("NZBGet snapshot from the recorded answers", () => {
       });
     });
 
+    it(`shows a forced job that still waits in the paused program as paused, ${version}`, () => {
+      const groups = result(version, "paused-single-forced", "listgroups") as Record<string, unknown>[];
+      // the forced one, recorded while it loads, as NZBGet lists it before its turn
+      const waits = groups.map(g => (g.Status === "DOWNLOADING" ? { ...g, Status: "QUEUED" } : g));
+      expect(waits).not.toEqual(groups);
+      const { items } = toSnapshot(version, { DownloadPaused: true }, waits, [], () => undefined);
+      expect(items.find(i => i.name === "queued")?.status).toBe("paused");
+    });
+
     it(`hides a deleted job, ${version}`, () => {
       expect(snap("removed").items.some(i => i.name === "stopped")).toBe(false);
     });
