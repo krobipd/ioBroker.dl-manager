@@ -3,9 +3,10 @@ import { I18n } from "@iobroker/adapter-core";
 import { basename, dirname, join } from "node:path";
 import { ActionableProblems } from "./lib/actionable-problems";
 import { CallBudget, readHeldPlaces, writeHeldPlaces } from "./lib/core/call-budget";
-import { checkPollInterval, parseMaxDownloads, parsePollInterval, parseTreeScope } from "./lib/core/config";
-import { settleIds } from "./lib/core/device-id";
+import { checkPollInterval, parseMaxDownloads, parsePollInterval, parseTreeScope, rowId } from "./lib/core/config";
+import { keepOldIds, leadToOpen, settleIds } from "./lib/core/device-id";
 import { readDevices } from "./lib/core/devices";
+import { HeldIds } from "./lib/core/held-ids";
 import { ProgramManager, type ManagerAdapter } from "./lib/core/manager";
 import { coveredBy, KnownObjects } from "./lib/known-objects";
 import { Serial } from "./lib/core/serial";
@@ -13,7 +14,7 @@ import { KnownStates } from "./lib/core/states";
 import { isRow, ProgramStore, SECRET_FIELDS, STORE_FILE, STORE_ID, type SettingsRow } from "./lib/core/store";
 import { LAST_CHANNEL, lastChannelObject } from "./lib/core/tree";
 import { readDataFile, writeDataFile, type DataFileRead, type DataFileSecrets } from "./lib/data-file";
-import { moveDatapoints, resumeMoves, type DatapointMoveAdapter } from "./lib/datapoint-move";
+import { moveDatapoints, resumeMoves, type MoveOptions } from "./lib/datapoint-move";
 import { deviceIcon } from "./lib/device-icons";
 import { DlDeviceManagement, type DmHost } from "./lib/device-management";
 import { errText } from "./lib/err-text";
@@ -68,6 +69,8 @@ class DownloadManagerAdapter extends utils.Adapter {
   private unloading = false;
   /** The start as it runs — a stop that comes before the programs start waits for it, so nothing writes after the stop. */
   private starting: Promise<void> = Promise.resolve();
+  /** The ids of moves that are not complete in this run. */
+  private readonly held = new HeldIds();
   /** The places of every call to a program or to My.JDownloader in the windows `api-limits.json` declares. */
   private readonly budget = new CallBudget();
 
@@ -201,83 +204,97 @@ class DownloadManagerAdapter extends utils.Adapter {
   }
 
   /**
-   * The object and state access of a move (`datapoint-move.ts`) — every write below the instance goes through the known
-   * tree and values, a room, a function or an alias of the user straight to the database. An old id goes through the
-   * known tree's `deleteMoved`, past the user's deletion options — the datapoint lives on under its new id, and a
-   * recording deleted here would be the series its new id goes on with. Its value is forgotten with it.
+   * How a move writes and deletes its objects: through the known tree, past the user's deletion options — a datapoint
+   * lives on under its new id, and a recording deleted here would be the series its new id goes on with.
    *
-   * The values are read with one call when the first one is asked for, and carried on from there: a second move may
-   * take on what the first one wrote.
-   *
-   * @returns the access for one run of moves
+   * @param fill whether the adapter made the target itself — then it takes what it lacks
+   * @returns the options of the move
    */
-  private makeMover(): DatapointMoveAdapter {
-    const own = (id: string): boolean => id.startsWith(`${this.namespace}.`);
-    let held: Record<string, unknown> | undefined;
+  private movedOptions(fill = false): MoveOptions {
     return {
-      namespace: this.namespace,
-      log: this.log,
-      getObjectListAsync: params => this.getObjectListAsync(params),
-      getForeignObjectsAsync: (pattern, type) => this.foreignObjects(pattern, type),
-      getForeignObjectAsync: id => this.getForeignObjectAsync(id),
-      setForeignObject: (id, obj) => {
-        const whole = obj as unknown as ioBroker.SettableObject;
-        return own(id) ? this.known.replace(id, whole) : this.setForeignObject(id, whole);
-      },
-      extendForeignObjectAsync: (id, part) => this.known.extend(id, part),
-      getStateAsync: async id => {
-        held ??= await this.getStatesAsync(`${this.namespace}.*`);
-        return held[id];
-      },
-      setState: async (id, state) => {
-        await this.states.set(id, state as ioBroker.SettableState);
-        if (held) {
-          held[id] = state;
+      fill,
+      write: (id, obj) => this.known.replace(id, obj),
+      remove: async ids => {
+        for (const id of ids) {
+          await this.known.deleteMoved(id);
         }
-      },
-      delForeignObjectAsync: async id => {
-        await this.known.deleteMoved(id);
-        this.states.forget(id);
       },
     };
   }
 
-  /** Completes every move a stop interrupted — before the own tree is read, so the tree is read as it is now. */
-  private async finishMoves(): Promise<void> {
-    for (const [from, moved] of await resumeMoves(this.makeMover(), errText)) {
-      this.log.info(`${from}: a move the last stop interrupted is complete — ${moved.objects} object(s)`);
+  /**
+   * Completes every move an earlier start left unfinished — before the own tree is read, so the tree is read as it is
+   * now. What is still open holds its ids for this run.
+   *
+   * @returns old device id → new device id of every move that is still open
+   */
+  private async finishMoves(): Promise<Map<string, string>> {
+    const open = new Map<string, string>();
+    for (const result of (await resumeMoves(this, errText, this.movedOptions())).values()) {
+      if (result.open) {
+        const ids = result.ids.map(id => id.slice(this.namespace.length + 1));
+        this.held.add(...ids);
+        open.set(ids[0], ids[ids.length - 1]);
+      }
+    }
+    return open;
+  }
+
+  /**
+   * One move below the instance. A target something else stands at moves nothing (the block names it in its warning); a
+   * move that fails holds its ids until the next start completes it.
+   *
+   * @param from the own id so far
+   * @param to the own id from now on
+   * @param fill whether the adapter made the target itself — then it takes what it lacks
+   * @returns whether it lives under the new id
+   */
+  private async move(from: string, to: string, fill = false): Promise<boolean> {
+    const [old, now] = [from, to].map(id => `${this.namespace}.${id}`);
+    try {
+      return !(await moveDatapoints(this, old, now, errText, this.movedOptions(fill))).blocked;
+    } catch (err: unknown) {
+      this.held.add(from, to);
+      this.log.warn(`The move of ${old} to ${now} failed, the next start completes it: ${errText(err)}`);
+      return false;
     }
   }
 
   /**
-   * Moves a program's device to a new id, with everything that belongs to it.
+   * Moves a program's device while the adapter runs — the known values go along, no poll writes the "last" ones again.
    *
    * @param oldId the device id so far
    * @param newId the device id from now on
+   * @returns whether it lives under the new id
    */
-  private async moveDevice(oldId: string, newId: string): Promise<void> {
-    const ns = this.namespace;
-    const r = await moveDatapoints(this.makeMover(), `${ns}.${oldId}`, `${ns}.${newId}`, errText);
-    this.log.info(
-      `${oldId} is now ${newId} — ${r.objects} object(s), ${r.enums} room/function entr${r.enums === 1 ? "y" : "ies"}`,
-    );
+  private async moveWhileRunning(oldId: string, newId: string): Promise<boolean> {
+    const moved = await this.move(oldId, newId);
+    if (moved) {
+      this.states.remove(oldId, { recursive: true });
+      await this.states.load(newId);
+    }
+    return moved;
   }
 
   /**
-   * Before the programs start: gives every row from before 0.3.0 its id (moving its device), and moves the "last"
-   * values into their channel.
+   * Before the programs start: gives every row from before 0.3.0 its id once its device has moved there, and moves the
+   * "last" values into their channel.
+   *
+   * @param open old device id → new device id of the moves that are still open
    */
-  private async settleDevices(): Promise<void> {
+  private async settleDevices(open: ReadonlyMap<string, string>): Promise<void> {
     const devices = await readDevices(this.managerAdapter());
-    const stored = await this.programs.read();
-    const { rows, moves } = settleIds(stored, this.host ?? "");
+    const stored = leadToOpen(await this.programs.read(), open);
+    const { rows, moves } = settleIds(stored, this.host ?? "", this.held);
+    const stayed = new Set<string>();
     for (const [oldId, newId] of moves) {
-      if (devices.has(oldId)) {
-        await this.moveDevice(oldId, newId);
+      if (devices.has(oldId) && !(await this.move(oldId, newId))) {
+        stayed.add(oldId);
       }
     }
-    await this.programs.write(rows);
-    await this.moveLastValues(rows.map(r => r.id).filter((id): id is string => typeof id === "string"));
+    const settled = keepOldIds(rows, moves, stayed);
+    await this.programs.write(settled);
+    await this.moveLastValues(settled.map(rowId));
   }
 
   /**
@@ -287,26 +304,16 @@ class DownloadManagerAdapter extends utils.Adapter {
    * @param programIds the device ids of the programs
    */
   private async moveLastValues(programIds: readonly string[]): Promise<void> {
-    const ns = this.namespace;
-    const mover = this.makeMover();
-    let values = 0;
-    let entries = 0;
     for (const base of ["summary", ...programIds]) {
-      const found = LAST_MOVES.filter(([from]) => this.known.get(`${base}.${from}`) !== undefined);
-      if (!found.length) {
-        continue;
+      const found = LAST_MOVES.filter(
+        ([from]) => this.known.get(`${base}.${from}`) !== undefined && !this.held.has(`${base}.${from}`),
+      );
+      if (found.length) {
+        await this.known.extend(`${base}.${LAST_CHANNEL}`, lastChannelObject());
       }
-      await this.known.extend(`${base}.${LAST_CHANNEL}`, lastChannelObject());
       for (const [from, to] of found) {
-        const old = `${ns}.${base}.${from}`;
-        const r = await moveDatapoints(mover, old, `${ns}.${base}.${to}`, errText);
-        values++;
-        entries += r.enums;
+        await this.move(`${base}.${from}`, `${base}.${to}`, true);
       }
-    }
-    if (values) {
-      this.log.info(`${values} "last" value(s) moved into the "${LAST_CHANNEL}" channels`);
-      this.log.debug(`last values: ${entries} room/function entries`);
     }
   }
 
@@ -325,9 +332,13 @@ class DownloadManagerAdapter extends utils.Adapter {
       if (!next) {
         return;
       }
-      const settled = settleIds(next, this.host ?? "");
-      await this.programs.write(settled.rows);
-      await this.manager?.apply(settled.rows, settled.moves, byCard);
+      const { rows, moves } = settleIds(next, this.host ?? "", this.held);
+      // a row leads to the old device until that has moved — a stop in between would leave the device without a row
+      await this.programs.write(keepOldIds(rows, moves, new Set(moves.keys())));
+      const stayed = await this.manager?.apply(rows, moves, byCard);
+      if (stayed) {
+        await this.programs.write(keepOldIds(rows, moves, stayed));
+      }
     });
   }
 
@@ -493,7 +504,8 @@ class DownloadManagerAdapter extends utils.Adapter {
           report: (key, title, action) => this.problems.report({ key, title, action }),
           forget: key => this.problems.forget(key),
         },
-        moveDevice: (oldId, newId) => this.moveDevice(oldId, newId),
+        moveDevice: (oldId, newId) => this.moveWhileRunning(oldId, newId),
+        held: this.held,
         onDeviceId: (programId, deviceId) => this.learnDeviceId(programId, deviceId),
       },
       {
@@ -519,11 +531,12 @@ class DownloadManagerAdapter extends utils.Adapter {
       if (await migrateNativeKeys(this, NATIVE_KEY_MIGRATIONS, errText)) {
         return;
       }
-      await this.finishMoves();
+      const open = await this.finishMoves();
       await this.known.load();
+      this.log.debug(`start: own objects read`);
+      await this.settleDevices(open);
+      // after the moves: they write values past this memory
       await this.states.load();
-      this.log.debug(`start: own objects and values read`);
-      await this.settleDevices();
       // after the moves: a value moved onto a manifest object of `summary.last` brought its old name along
       await this.refreshManifestObjects();
       this.log.debug(`start: devices settled`);

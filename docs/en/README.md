@@ -123,15 +123,16 @@ again, for example once it has finished or the switch changed:
 
 When the adapter no longer provides a datapoint — a download left the program's list or the tree settings leave it out,
 a program's card was deleted — it deletes it. Two settings at the end of the settings page decide what happens to a
-datapoint you record (history, sql, influxdb):
+datapoint you record (history, sql, influxdb) or that another adapter such as telegram uses:
 
-- **Delete datapoints with recording** (on by default): on, such a datapoint goes like any other. Off, it stays with the
-  channel and device above it, and one line in the log names how many datapoints were kept and which recording instances
-  record them — check them manually.
-- **Delete the recorded data too** (off by default, shown only while the first setting is on): each recording instance
-  deletes the recorded data of the datapoint first. A datapoint whose data an instance does not delete stays.
+- **Delete datapoints** (on by default): on, such a datapoint is deleted like any other. Off, it stays with the channel
+  and device above it, and the log names it.
+- **Delete the history data too** (off by default, shown only while the first setting is on): the values of the
+  datapoint stored in history, sql or influxdb are deleted first. When an instance does not delete them, for example
+  because it is stopped, the datapoint stays and the log names it with the reason.
 
-A device that moves to a new ID is no deletion: its datapoints move with their values and recordings.
+A device that moves to a new ID is no deletion: its datapoints move with their values and recordings. When the move cannot
+be completed, the device stays as it is and the next start goes on with it.
 
 ## Updating from 0.2
 

@@ -10,7 +10,7 @@ import {
   type JsonFormSchema,
 } from "@iobroker/dm-utils";
 import { addressOf, blocksAddress, parsePrograms, type ProgramRow, programKey, rowId, twinOf } from "./core/config";
-import { deviceIdFor, idSourceOf } from "./core/device-id";
+import { deviceIdFor, idSourceOf, takenIds } from "./core/device-id";
 import { deviceManagerLog } from "./dm-log";
 import { sameRow } from "./core/store";
 import type { TestResult } from "./core/connection-test";
@@ -442,18 +442,12 @@ export class DlDeviceManagement extends DeviceManagement<AdapterInstance> {
         outcome.changed = true;
         return undefined;
       }
-      const others = parsePrograms(
-        now.filter((_, i) => i !== at),
-        findProgram,
-      );
+      const otherRows = now.filter((_, i) => i !== at);
+      const others = parsePrograms(otherRows, findProgram);
       // an edited row keeps its id; a new one gets it from the machine or the My.JDownloader instance
       const id =
         (at >= 0 && this.idOf(now[at])) ||
-        deviceIdFor(
-          idSourceOf(formToRow(type, form, "", {}, device)),
-          new Set(others.map(r => r.id)),
-          this.host.iobHost(),
-        ) ||
+        deviceIdFor(idSourceOf(formToRow(type, form, "", {}, device)), takenIds(otherRows), this.host.iobHost()) ||
         "";
       const row = formToRow(type, form, id, at >= 0 ? now[at] : undefined, device);
       const [candidate] = parsePrograms([row], findProgram);

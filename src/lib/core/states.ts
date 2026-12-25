@@ -34,10 +34,16 @@ export class KnownStates {
     return ownId(this.a.namespace, id);
   }
 
-  /** Reads every own state with one call, so a restart writes nothing blindly. */
-  public async load(): Promise<void> {
-    const states = await this.a.getStates(`${this.a.namespace}.*`);
-    this.last.clear();
+  /**
+   * Reads the own states with one call, so a restart writes nothing blindly.
+   *
+   * @param deviceId only the states below this device — it moved here, and the move writes past this memory
+   */
+  public async load(deviceId?: string): Promise<void> {
+    const states = await this.a.getStates(`${deviceId === undefined ? this.a.namespace : this.full(deviceId)}.*`);
+    if (deviceId === undefined) {
+      this.last.clear();
+    }
     for (const [id, st] of Object.entries(states)) {
       if (st) {
         this.last.set(id, { val: st.val, ack: st.ack, q: st.q ?? 0 });

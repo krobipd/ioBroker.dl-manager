@@ -1,5 +1,6 @@
 import { programInfo } from "../programs/catalog";
-import { legacyId, portOf, str } from "./config";
+import { portOf, rowId, str } from "./config";
+import type { HeldIds } from "./held-ids";
 import { sanitize } from "./ids";
 
 /**
@@ -125,31 +126,44 @@ export function idSourceOf(row: Record<string, unknown>): IdSource {
 }
 
 /**
+ * The device ids no other program may get: the one each row has, and the one its device is still on its way to.
+ *
+ * @param rows the stored rows
+ * @returns the ids
+ */
+export function takenIds(rows: readonly Record<string, unknown>[]): Set<string> {
+  return new Set(rows.flatMap(r => [rowId(r), str(r.idNext)]).filter(id => id !== ""));
+}
+
+/**
  * Gives every row its device id: a row from before 0.3.0 (no `id`) gets one by the scheme and names the move of its
  * device; a My.JDownloader row whose instance id is not known yet keeps its old id, marked `idPending`, until the
- * account names the id. A row that has its id keeps it.
+ * account names the id. A row that has its id keeps it. A row whose device could not move yet ({@link keepOldIds}) gets
+ * the id it was on its way to — never one counted anew, its datapoints may stand there already.
  *
  * @param rows the stored rows
  * @param iobHost the name of the ioBroker host this instance runs on
+ * @param held the moves that are not complete in this run — their rows stay as they are
  * @returns the rows with their ids, and old device id → new device id of each device to move
  */
 export function settleIds(
   rows: readonly Record<string, unknown>[],
   iobHost: string,
+  held?: Pick<HeldIds, "has">,
 ): { rows: Record<string, unknown>[]; moves: Map<string, string> } {
   const open = (r: Record<string, unknown>): boolean => typeof r.id !== "string" || !r.id || r.idPending === true;
   // every id in use now — a stored one, or the old id of a device still to move
-  const taken = new Set(rows.map(r => (open(r) && !str(r.id) ? legacyId(r) : str(r.id))));
+  const taken = takenIds(rows);
   const moves = new Map<string, string>();
   const out = rows.map(r => {
-    if (!open(r)) {
+    const oldId = rowId(r);
+    if (!open(r) || held?.has(oldId)) {
       return r;
     }
-    const oldId = str(r.id) || legacyId(r);
     // the row's own old id is no clash — its device may keep it
     const others = new Set([...taken].filter(id => id !== oldId));
-    const fresh = deviceIdFor(idSourceOf(r), others, iobHost);
-    const { idPending: _pending, key: _key, ...rest } = r;
+    const fresh = str(r.idNext) || deviceIdFor(idSourceOf(r), others, iobHost);
+    const { idPending: _pending, idNext: _next, key: _key, ...rest } = r;
     if (!fresh) {
       return { ...rest, id: oldId, idPending: true };
     }
@@ -160,4 +174,60 @@ export function settleIds(
     return { ...rest, id: fresh };
   });
   return { rows: out, moves };
+}
+
+/**
+ * @param row a row
+ * @param oldId the id its device lives under
+ * @param newId the id its device is on its way to
+ * @returns the row while it waits for the move
+ */
+function waiting(row: Record<string, unknown>, oldId: string, newId: string): Record<string, unknown> {
+  return { ...row, id: oldId, idPending: true, idNext: newId };
+}
+
+/**
+ * Gives the rows back their old id whose device still lives there. The row leads to the device until it has moved — a
+ * row with the new id would make the start take the old device for one no program keeps, and delete it.
+ *
+ * @param rows the rows of {@link settleIds}
+ * @param moves its moves, old device id → new device id
+ * @param stayed the old ids of the devices that did not move (yet)
+ * @returns the rows to store
+ */
+export function keepOldIds(
+  rows: readonly Record<string, unknown>[],
+  moves: ReadonlyMap<string, string>,
+  stayed: ReadonlySet<string>,
+): Record<string, unknown>[] {
+  const back = new Map([...moves].filter(([oldId]) => stayed.has(oldId)).map(([oldId, newId]) => [newId, oldId]));
+  return rows.map(r => {
+    const newId = str(r.id);
+    const oldId = back.get(newId);
+    return oldId === undefined ? r : waiting(r, oldId, newId);
+  });
+}
+
+/**
+ * Leads the rows to the devices whose move an earlier start began and this one could not complete: the row keeps the old
+ * id and remembers the new one. Up to 0.5.0 a row got its new id before its device had moved, so it may carry that —
+ * then it goes back to the old id.
+ *
+ * @param rows the stored rows
+ * @param open old device id → new device id of the open moves
+ * @returns the rows
+ */
+export function leadToOpen(
+  rows: readonly Record<string, unknown>[],
+  open: ReadonlyMap<string, string>,
+): Record<string, unknown>[] {
+  const out = [...rows];
+  for (const [oldId, newId] of open) {
+    const there = out.findIndex(r => rowId(r) === oldId);
+    const at = there >= 0 ? there : out.findIndex(r => rowId(r) === newId);
+    if (at >= 0) {
+      out[at] = waiting(out[at], oldId, newId);
+    }
+  }
+  return out;
 }

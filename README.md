@@ -82,8 +82,8 @@ program or that its documentation shows; `test/fixtures/<program>/SOURCES.md` na
 | **At most this many downloads per program in the object tree** | Default 100, 0 = all. Above the limit, running and failed downloads keep their channel first, completed and seeding ones give it up first. More than 200 per program slow ioBroker down — the settings page and the log warn about it    |
 | **A new link resumes a paused program**                        | Default off: a link added while its program is paused waits until you resume the program (JDownloader, which starts on its own, is paused again). On: adding the link resumes the program                                                |
 | **Also delete the files when removing**                        | Default off: `remove` takes a download off its program's list and the files stay. On: every program also deletes what it loaded for the download. Off, each card of a program that can delete files has the same switch for that program |
-| **Delete datapoints with recording**                           | Default on: a datapoint the adapter no longer provides goes even when you record it (history, sql, influxdb). Off: it stays, and the log names how many were kept — check them manually                                                  |
-| **Delete the recorded data too**                               | Default off, shown only while the option above is on: each recording instance deletes the datapoint's recorded data first; a datapoint whose data an instance does not delete stays                                                      |
+| **Delete datapoints**                                          | Default on: a datapoint the adapter no longer needs is deleted even when you record it (history, sql, influxdb) or another adapter such as telegram uses it. Off: it stays, and the log names it                                         |
+| **Delete the history data too**                                | Default off, shown only while the option above is on: the values stored in history, sql or influxdb are deleted first. A datapoint whose values an instance does not delete, for example a stopped one, stays                            |
 
 Every program can be added as often as you like — two qBittorrent servers, a local JDownloader and one at a friend's.
 A second entry for the same program (the same address, or the same JDownloader of a My.JDownloader account) is refused.
@@ -159,6 +159,8 @@ The test button on a program's card asks the program once and shows its answer.
 - Changed: while a program is paused, a download added, resumed or started in it waits until the pause ends, in every program
 - Changed: the error of a download is filled only when it failed, with Unknown when the program names no reason; tracker messages of a running torrent no longer show
 - Changed: time left shows only while a download loads, the finish time only once it is finished, and the ratio stays empty while nothing is loaded, in every program
+- Changed: the deletion options also cover a datapoint another adapter such as telegram uses, and the log names each datapoint they keep
+- Fixed: a program whose move to its new object ID is interrupted or refused keeps its datapoints and recordings; the next start completes the move
 - Fixed: a password or API key typed into a program's dialog no longer appears in the log
 - Fixed: with rqbit, rTorrent and Tribler, pausing all no longer stops halfway when a download ended meanwhile
 - Fixed: when the connection breaks off during pause all or resume all, the downloads already paused are resumed later

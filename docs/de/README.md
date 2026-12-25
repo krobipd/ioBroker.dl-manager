@@ -128,16 +128,17 @@ zurück, sobald das Entfernen wieder geht, etwa wenn er fertig ist oder der Scha
 
 Stellt der Adapter einen Datenpunkt nicht mehr bereit — ein Download ist aus der Liste des Programms verschwunden oder
 fällt aus den Baum-Einstellungen, eine Programm-Karte wurde gelöscht —, löscht er ihn. Zwei Einstellungen am Ende der
-Einstellungsseite entscheiden, was mit einem Datenpunkt geschieht, den du aufzeichnest (history, sql, influxdb):
+Einstellungsseite entscheiden, was mit einem Datenpunkt geschieht, den du aufzeichnest (history, sql, influxdb) oder den
+ein anderer Adapter wie telegram nutzt:
 
-- **Datenpunkte mit Aufzeichnung löschen** (Vorgabe an): an, geht ein solcher Datenpunkt wie jeder andere. Aus, bleibt er
-  samt Kanal und Gerät darüber stehen, und eine Zeile im Log nennt, wie viele Datenpunkte behalten wurden und welche
-  Instanzen sie aufzeichnen — bitte manuell prüfen.
-- **Auch die aufgezeichneten Daten löschen** (Vorgabe aus, nur sichtbar, solange die erste Einstellung an ist): jede
-  aufzeichnende Instanz löscht zuerst die aufgezeichneten Daten des Datenpunkts. Ein Datenpunkt, dessen Daten eine Instanz
-  nicht löscht, bleibt stehen.
+- **Datenpunkte löschen** (Vorgabe an): an, wird ein solcher Datenpunkt gelöscht wie jeder andere. Aus, bleibt er samt
+  Kanal und Gerät darüber stehen, und das Log nennt ihn.
+- **Auch die History-Werte löschen** (Vorgabe aus, nur sichtbar, solange die erste Einstellung an ist): zuerst werden die
+  in history, sql oder influxdb gespeicherten Werte des Datenpunkts gelöscht. Löscht eine Instanz sie nicht, zum Beispiel
+  weil sie steht, bleibt der Datenpunkt, und das Log nennt ihn mit dem Grund.
 
 Ein Gerät, das auf eine neue ID umzieht, ist keine Löschung: seine Datenpunkte ziehen mit Werten und Aufzeichnung mit.
+Lässt sich der Umzug nicht abschließen, bleibt das Gerät, wie es ist, und der nächste Start macht weiter.
 
 ## Aktualisierung von 0.2
 

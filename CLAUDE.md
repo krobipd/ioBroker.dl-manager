@@ -19,8 +19,8 @@ src/main.ts                      → Lebenszyklus: I18n (erste Anweisung) → `c
                                    ist, ist der Einstellungsfehler) → Plätze des Aufrufbudgets aus `call-budget.json` →
                                    Speicher-Objekt von 0.3.x in die Datei (einmal) →
                                    Programme aus `native.programs` in den Speicher (einmal) → native-/common-Schlüssel
-                                   migrieren → einen abgebrochenen Umzug fertig machen (`resumeMoves`) → Objekt- und Wertespeicher
-                                   laden → settleDevices (IDs vergeben, last-Umzug) → Manifest-Objekte auffrischen (danach: ein
+                                   migrieren → einen offenen Umzug fertig machen (`resumeMoves`, was offen bleibt, hält `HeldIds`) → Objektspeicher
+                                   laden → settleDevices (IDs vergeben, last-Umzug) → Wertespeicher laden → Manifest-Objekte auffrischen (danach: ein
                                    Umzug auf `summary.last` bringt den alten Namen mit) → Gerätemanager bauen → subscribeStates("*")
                                    → ProgramManager.start; updateRows (frisch lesen, ändern, speichern, apply — ein Schritt in
                                    `Serial`), learnDeviceId (My.JD-Id), onStateChange, onUnload → closeAll (stop, letztes
@@ -42,7 +42,11 @@ src/lib/core/store.ts            → ProgramStore: `programs.json` im Datenordne
                                    gibt sie dem Master im Klartext; unveränderte Zeilen schreiben nichts; kein leerer
                                    Speicher, eine unlesbare Datei (JSON, Programmliste, Geheimnis) hält den Start an; `adopt`
                                    übernimmt das Objekt von 0.3.x
-src/lib/core/device-id.ts        → Geräte-ID `<programm>-<stück>` (deviceIdFor, hostPiece, settleIds), ID_SCHEME = 3, RESERVED_IDS
+src/lib/core/device-id.ts        → Geräte-ID `<programm>-<stück>` (deviceIdFor, hostPiece, settleIds), ID_SCHEME = 3, RESERVED_IDS;
+                                   keepOldIds / leadToOpen: eine Zeile, deren Gerät noch nicht umgezogen ist, behält die alte ID
+                                   (`idPending`) und merkt sich die neue (`idNext`, vergeben über takenIds)
+src/lib/core/held-ids.ts         → HeldIds: die IDs der Umzüge, die in diesem Lauf nicht fertig wurden — dort legt der Adapter kein
+                                   Gerät an, zieht keines um und löscht keines
 src/lib/core/model.ts            → STATUSES, ACTIVE, ProgramDriver-Vertrag (poll/command/close, subscribe?, test?, minIntervalMs?, removable?)
 src/lib/core/datapoints.ts       → Fähigkeit → Datenpunkt (Programm- und Download-Ebene), einzige Datenpunkt-Tabelle
 src/lib/core/config.ts           → Zeilen → ProgramRow {id, scheme, enabled, cfg, problem, entry?}, legacyId (ID bis 0.2.0),
@@ -63,7 +67,7 @@ src/lib/core/log-lines.ts        → rein: Sammelzeile des Starts (startLine), i
 src/lib/core/tree.ts             → ProgramTree: Gerät/Kanäle/Datenpunkte gegen den Schnappschuss abgleichen, itemKey
 src/lib/core/transitions.ts      → rein: welche Downloads seit der letzten Abfrage fertig/fehlgeschlagen sind (erste Abfrage: last.finishedTime)
 src/lib/known-objects.ts         → jede Löschung eines eigenen Objekts läuft über `forgetObject` in main.ts; ein Umzug (Flotten-Master
-                                   `datapoint-move.ts`, `makeMover` in main.ts) löscht über `deleteMoved` (an den
+                                   `datapoint-move.ts`, `move` in main.ts) nimmt den Adapter selbst (`this`), schreibt über `replace` und löscht über `deleteMoved` (an den
                                    Löschoptionen vorbei) und vergisst den Wert, der Baum wird nur beim Start gelesen
 src/lib/core/states.ts           → KnownStates: EIN Wertespeicher, jeder Zustand im Speicher verglichen; get (Karte, Baum),
                                    forget (fremder Schreibvorgang), remove (gelöschtes Objekt)
@@ -115,7 +119,7 @@ abgenommen hat, steht nur im versiegelten Block darunter. Code und Recherche ver
 10. **Ein Download hat den Datenpunkt `remove` nur, solange sein Treiber ihn so entfernen kann, wie der Schalter `deleteFiles` es verlangt (`removable`; D-04, D-13)** — der Schalter steht allgemein in den Einstellungen, sonst je Karte eines Programms mit `deletesFiles` im Katalog; ändern sich Zustand oder Schalter, kommt der Datenpunkt wieder.
 11. **JDownloader über My.JDownloader ist ein eigener Programmtyp** (`jdownloader-cloud`) mit demselben Treiber und zweitem Transport, höchstens alle 30 s, ohne Push.
 12. **Während der nachgebildeten Pause (K4; jedes Programm außer JDownloader, Deluge, SABnzbd, NZBGet, pyLoad und qBittorrent ≥ 5.3) hält jede Abfrage an, was läuft, und das Ende der Pause startet genau das (krobi 2026-12-23 11:44, 12:49)** — gleich ob hinzugefügt, fortgesetzt oder erzwungen, vom Adapter, vom Nutzer oder von anderer Software; nur die Abfrage direkt nach einem Stopp verschont ihn. Was nur geprüft oder verschoben wird, bleibt in Ruhe, wo das Programm nicht sagt, ob es vorher stand.
-13. **Ein Gerät und ein Datenpunkt ziehen nur über den Flotten-Master `datapoint-move.ts` um (`moveDatapoints`, beim Start `resumeMoves`; Werkzeug-Runde 189)** — eine gelöschte Zeile nimmt ihr Gerät mit, eine ausgeschaltete behält es offline.
+13. **Ein Gerät und ein Datenpunkt ziehen nur über den Flotten-Master `datapoint-move.ts` um (`moveDatapoints`, beim Start `resumeMoves`; Werkzeug-Runden 189 und 204)** — die Zeile führt zum alten Gerät, bis es umgezogen ist, sonst löschte der Start es als Gerät ohne Zeile; eine gelöschte Zeile nimmt ihr Gerät mit, eine ausgeschaltete behält es offline.
 14. **Eine Kartenänderung wird in `programs.json` gespeichert und live übernommen (`ProgramManager.apply`; D-07, D-11)** — die Instanz startet nicht neu, und weil die Programme nie im Instanzobjekt stehen, kann die Einstellungsseite keine Programmliste zurückschreiben.
 15. **Doppelt ist dieselbe Adresse (Host, tatsächlicher Port und Pfad, ohne Schema) oder dasselbe My.JDownloader-Konto samt Instanz (D-07)** — der Dialog weist es ab, der Adapter fragt die zweite Zeile nicht (`same program as <id>`); eine ausgeschaltete Zeile fragt nichts und zählt nicht.
 16. **Die Geräte-ID `<programm>-<stück>` vergibt der Adapter einmal beim Hinzufügen und rechnet sie nie neu (`native.idScheme = 3`)** — My.JDownloader die letzten 4 Zeichen der Konto-Id, lokal der Rechner aus der Adresse, belegt → nächste Stufe (`device-id.ts`); der Name ist nur Anzeigename, ein ID-Feld gibt es nicht.
@@ -195,8 +199,9 @@ krobi's decisions for this adapter. The register with his verbatim words lives i
   `applyDisabledRule` wie im Gerätemanager); `manifest.test.ts` hält `supportedMessages.deviceManager` (ohne ihn kommt
   keine dm-Nachricht an); `i18n.core.test.ts` prüft `tName` gegen das ECHTE adapter-core (`@iobroker/adapter-core/i18n`)
   — `tName` füllt die Platzhalter selbst, weil adapter-core 3.4.3 bei mehreren Werten nur den letzten ins erste `%s` setzt;
-  die Umzugs-Fälle in `main.test.ts` halten fest, was der Adapter dem Master `datapoint-move.ts` gibt (Schreiben über die
-  Speicher, Löschen über `deleteMoved`, Wiederaufnahme vor dem Lesen, Umzug auf ein Manifest-Objekt).
+  die Umzugs-Fälle in `main.test.ts` halten fest, was der Adapter dem Master `datapoint-move.ts` gibt (Schreiben über den
+  Objektspeicher, Löschen über `deleteMoved`, Wiederaufnahme vor dem Lesen, Umzug auf ein Manifest-Objekt) und wie Zeile und Programm einen
+  Umzug überstehen, der blockiert, offen bleibt oder wirft — jeweils über zwei Starts.
 - **Fixtures** `test/fixtures/<typ>/<version>/<zustand>/*.json` — aufgezeichnet von `live-programs.yml` (Container je
   Programm und Version, `test/live/record.mjs`), maskiert und importiert mit `test/live/import.mjs` (`--state <zustand>`
   nimmt nur diesen Zustand). Eine neue Programmversion bekommt ihren eigenen Ordner; wer eine Aufzeichnung ERSETZT, die der

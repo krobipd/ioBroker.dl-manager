@@ -9,6 +9,7 @@ import { FakeAdapter } from "../../../test/helpers/fake-adapter";
 import { AuthError, ProtocolError, RefusedError, UnreachableError } from "./errors";
 import { objectPauseStore } from "./emulated-pause";
 import { startLine } from "./log-lines";
+import { HeldIds } from "./held-ids";
 import { ProgramManager, type ManagerOptions } from "./manager";
 import { KnownStates } from "./states";
 import type {
@@ -59,6 +60,10 @@ function world(
   a: FakeAdapter;
   drivers: FakeDriver[];
   manager: (opts?: Partial<ManagerOptions>) => ProgramManager;
+  /** The ids of moves that are not complete in this run. */
+  held: HeldIds;
+  /** Old device ids whose move the database refuses. */
+  refused: Set<string>;
   test: (raw: unknown) => Promise<TestResult>;
   reported: string[];
   resolved: string[];
@@ -70,6 +75,8 @@ function world(
   const reported: string[] = [];
   const resolved: string[] = [];
   const moved: [string, string][] = [];
+  const held = new HeldIds();
+  const refused = new Set<string>();
   const learned: [string, string][] = [];
   const caps: Capability[] = ["globalPause", "itemPause", "itemRemove", "add"];
   const entry = (type: string): ProgramEntry => ({
@@ -126,14 +133,18 @@ function world(
         },
         moveDevice: async (from, to) => {
           moved.push([from, to]);
+          if (refused.has(from)) {
+            return false;
+          }
           for (const [id, obj] of [...a.objects]) {
             if (id === `${NS}.${from}` || id.startsWith(`${NS}.${from}.`)) {
               a.objects.delete(id);
               a.objects.set(`${NS}.${to}${id.slice(`${NS}.${from}`.length)}`, obj);
             }
           }
-          return Promise.resolve();
+          return Promise.resolve(true);
         },
+        held,
         onDeviceId: (programId, deviceId) => void learned.push([programId, deviceId]),
       },
       {
@@ -144,7 +155,7 @@ function world(
         deleteFiles: opts.deleteFiles ?? false,
       },
     );
-  return { a, drivers, manager, test, reported, resolved, moved, learned };
+  return { a, drivers, manager, held, refused, test, reported, resolved, moved, learned };
 }
 
 const row = (
@@ -261,6 +272,22 @@ describe("ProgramManager — start", () => {
     expect(w.a.objects.has(`${NS}.sabnzbd-old`)).toBe(false);
     expect(w.a.objects.has(`${NS}.sabnzbd-old.online`)).toBe(false);
     expect(w.a.objects.has(`${NS}.qbittorrent-nas`)).toBe(true);
+  });
+
+  it("runs a program under its old id while its move is open, and leaves what stands under the new one as it is", async () => {
+    const w = world({ h1: { snapshot: snap(0) } });
+    w.held.add("qbittorrent-nas", "qbittorrent-h1");
+    await seedDevice(w.a, "qbittorrent-nas");
+    await seedDevice(w.a, "qbittorrent-h1");
+    const part = (): unknown => structuredClone([...w.a.objects].filter(([id]) => id.includes("qbittorrent-h1")));
+    const before = part();
+    const writes = w.a.writeLog.length;
+    await w.manager().start([row("qbittorrent", "nas", "h1")]);
+    await flush();
+    expect(part()).toEqual(before);
+    expect(w.a.writeLog.slice(writes).filter(e => e.id.includes("qbittorrent-h1"))).toEqual([]);
+    expect(w.a.val("qbittorrent-nas.online")).toBe(true);
+    expect(w.drivers).toHaveLength(1);
   });
 
   it("keeps the device of a disabled program, offline and Unknown, and does not count it", async () => {
@@ -481,6 +508,52 @@ describe("ProgramManager — apply (changed rows while running)", () => {
     expect(w.drivers[0].closed).toBe(true);
     expect(w.a.objects.has(`${NS}.qbittorrent-old`)).toBe(false);
     expect(w.a.val("qbittorrent-new.online")).toBe(true);
+  });
+
+  it("runs a program on under its old id when its device could not move, and names it to the caller", async () => {
+    const w = world({ h1: { snapshot: snap(0) } });
+    const m = w.manager();
+    await m.start([row("qbittorrent", "a", "h1", { id: "qbittorrent-old" })]);
+    await flush();
+    w.refused.add("qbittorrent-old");
+    const stayed = await m.apply(
+      [row("qbittorrent", "a", "h1", { id: "qbittorrent-new" })],
+      new Map([["qbittorrent-old", "qbittorrent-new"]]),
+    );
+    await flush();
+    expect([...(stayed ?? [])]).toEqual(["qbittorrent-old"]);
+    expect(w.a.objects.has(`${NS}.qbittorrent-new`)).toBe(false);
+    expect(w.a.objects.has(`${NS}.qbittorrent-old.online`)).toBe(true);
+    expect(w.drivers.map(d => [d.closed, d.polls])).toEqual([
+      [true, 1],
+      [false, 1],
+    ]);
+    // the card changed nothing the user has to hear about
+    expect(w.a.logs.filter(l => l.level === "info" && l.msg.startsWith("qbittorrent-"))).toEqual([]);
+  });
+
+  it("tells the caller nothing of moves it no longer made after a stop", async () => {
+    const w = world({ h1: { snapshot: snap(0) } });
+    const m = w.manager();
+    await m.start([row("qbittorrent", "a", "h1", { id: "qbittorrent-old" })]);
+    await m.stop();
+    const moves = new Map([["qbittorrent-old", "qbittorrent-new"]]);
+    expect(await m.apply([row("qbittorrent", "a", "h1", { id: "qbittorrent-new" })], moves)).toBeUndefined();
+    expect(w.moved).toEqual([]);
+  });
+
+  it("leaves the device of a deleted card in place while its move is open — the next start removes it", async () => {
+    const w = world({ h1: { snapshot: snap(0) } });
+    w.held.add("qbittorrent-a", "qbittorrent-h1");
+    const m = w.manager();
+    await m.start([row("qbittorrent", "a", "h1")]);
+    await flush();
+    await m.apply([]);
+    expect(w.drivers[0].closed).toBe(true);
+    expect(w.a.objects.has(`${NS}.qbittorrent-a.online`)).toBe(true);
+    expect(w.a.logs.filter(l => l.level === "info").map(l => l.msg)).toContain(
+      "qbittorrent-a: deleted — its move to a new id is not complete, the next start removes its datapoints",
+    );
   });
 
   it("waits for a poll under way before the device goes — nothing writes into it afterwards", async () => {

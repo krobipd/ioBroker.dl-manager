@@ -1,7 +1,10 @@
-// Core decision K4 (accepted 2026-10-22, its program list dropped 2026-11-19 18:54): what a program can do decides its
-// datapoints; a program without a pause of its own gets one from the adapter: it stops only the downloads that run and
-// later resumes exactly these, also after a restart. krobi 2026-10-22 22:25, on K4 (datapoints by capability) and K6
-// (the made pause): "k4 and k6 are the same in content" · 22:28, on the whole page: "all ok so far".
+// Core decision K4 (accepted 2026-10-22, its program list dropped 2026-11-19 18:54, amended 2026-12-23 14:46): what a
+// program can do decides its datapoints; a program without a pause of its own gets one from the adapter: it stops the
+// downloads that run and all that is added or resumed on its own during the pause. On resuming it starts exactly these,
+// also after a restart. What the user stopped stays stopped. krobi 2026-10-22 22:25, on K4 (datapoints by capability) and K6 (the made pause):
+// "k4 and k6 are the same in content" · 22:28, on the whole page: "all ok so far" · 2026-12-23 14:46, on the amendment:
+// "on k4: yes, if a downloader has no general overall pause, the adapter has to pause and resume every single download in
+// the background".
 import { describe, expect, it, vi } from "vitest";
 import { ITEM_DATAPOINTS, PROGRAM_DATAPOINTS } from "../lib/core/datapoints";
 import { EmulatedPause, objectPauseStore } from "../lib/core/emulated-pause";
@@ -11,10 +14,11 @@ import { CATALOG } from "../lib/programs/catalog";
 import { findProgram } from "../lib/programs/registry";
 
 /**
- * Two downloads in every program: the first runs, the second does not. Each mocked client shows them in its program's
- * own form and moves one between the two when the adapter stops or starts it; `stopped` and `started` record whom.
+ * The downloads of every program, `listed`, and which of them run. Each mocked client shows them in its program's own
+ * form and moves one between the two when the adapter stops or starts it; `stopped` and `started` record whom.
  */
 const world = vi.hoisted(() => ({
+  listed: ["1", "2"],
   running: new Set<string>(),
   qbVersion: "v5.2.0",
   stopped: [] as string[],
@@ -44,7 +48,7 @@ vi.mock("../lib/programs/transmission/client", () => ({
       switch (method) {
         case "torrent_get":
           return Promise.resolve({
-            torrents: ["1", "2"].map(h => ({ hash_string: h, name: h, status: world.running.has(h) ? 4 : 0 })),
+            torrents: world.listed.map(h => ({ hash_string: h, name: h, status: world.running.has(h) ? 4 : 0 })),
           });
         case "session_get":
           return Promise.resolve({ version: "4.0.6 (38c164933e)", az_version: "5.7.6.0", download_dir: "" });
@@ -70,7 +74,7 @@ vi.mock("../lib/programs/qbittorrent/client", () => ({
         return Promise.resolve({ text: world.qbVersion, json: () => ({}) });
       }
       const state = (h: string): string => (world.running.has(h) ? "downloading" : "stoppedDL");
-      const torrents = Object.fromEntries(["1", "2"].map(h => [h, { name: h, state: state(h) }]));
+      const torrents = Object.fromEntries(world.listed.map(h => [h, { name: h, state: state(h) }]));
       return Promise.resolve({ text: "", json: () => ({ full_update: true, rid: 1, torrents, server_state: {} }) });
     }
     post(method: string, params: { hashes?: string } = {}): Promise<string> {
@@ -93,8 +97,8 @@ vi.mock("../lib/programs/aria2/client", () => ({
         gid,
         status: world.running.has(gid) ? "active" : "paused",
       });
-      const active = ["1", "2"].filter(g => world.running.has(g)).map(entry);
-      const waiting = ["1", "2"].filter(g => !world.running.has(g)).map(entry);
+      const active = world.listed.filter(g => world.running.has(g)).map(entry);
+      const waiting = world.listed.filter(g => !world.running.has(g)).map(entry);
       return Promise.resolve([{ version: "1.37.0" }, active, waiting, [], {}, {}]);
     }
     call(method: string, params: string[]): Promise<unknown> {
@@ -118,7 +122,7 @@ vi.mock("../lib/programs/rqbit/client", () => ({
         return Promise.resolve({ download_speed: { mbps: 0 }, upload_speed: { mbps: 0 } });
       }
       const stats = (h: string): Record<string, unknown> => ({ state: world.running.has(h) ? "live" : "paused" });
-      return Promise.resolve({ torrents: ["1", "2"].map(h => ({ info_hash: h, name: h, stats: stats(h) })) });
+      return Promise.resolve({ torrents: world.listed.map(h => ({ info_hash: h, name: h, stats: stats(h) })) });
     }
     getIfServed(): Promise<unknown> {
       return Promise.resolve(undefined);
@@ -151,7 +155,7 @@ vi.mock("../lib/programs/rtorrent/client", () => ({
         const on = world.running.has(h) ? 1 : 0;
         return [h, h, on, 1, on, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, "", "", 0, 0, ""];
       };
-      return Promise.resolve([0, 0, 0, 0, ["1", "2"].map(row)]);
+      return Promise.resolve([0, 0, 0, 0, world.listed.map(row)]);
     }
     close(): void {}
   },
@@ -167,7 +171,7 @@ vi.mock("../lib/programs/tribler/client", () => ({
       }
       if (method === "GET") {
         const status = (h: string): string => (world.running.has(h) ? "DOWNLOADING" : "STOPPED");
-        return Promise.resolve({ downloads: ["1", "2"].map(h => ({ infohash: h, name: h, status: status(h) })) });
+        return Promise.resolve({ downloads: world.listed.map(h => ({ infohash: h, name: h, status: status(h) })) });
       }
       const key = path.split("/").pop() ?? "";
       if (json?.state === "stop") {
@@ -197,7 +201,7 @@ vi.mock("../lib/programs/flood/client", () => ({
       if (path === "/torrents" && method === "GET") {
         const status = (h: string): string[] => [world.running.has(h) ? "downloading" : "stopped"];
         return Promise.resolve({
-          torrents: Object.fromEntries(["1", "2"].map(h => [h, { hash: h, name: h, status: status(h) }])),
+          torrents: Object.fromEntries(world.listed.map(h => [h, { hash: h, name: h, status: status(h) }])),
         });
       }
       if (path === "/torrents/stop") {
@@ -228,7 +232,10 @@ vi.mock("../lib/programs/utorrent/client", () => ({
       }
       if (query === "list=1") {
         // started 1, paused 32, loaded 128: the running one is started, the other only loaded
-        return Promise.resolve({ build: 46348, torrents: ["1", "2"].map(h => [h, world.running.has(h) ? 129 : 128]) });
+        return Promise.resolve({
+          build: 46348,
+          torrents: world.listed.map(h => [h, world.running.has(h) ? 129 : 128]),
+        });
       }
       return Promise.resolve({ settings: [] });
     }
@@ -242,7 +249,7 @@ vi.mock("../lib/programs/hadouken/client", () => ({
         case "core.getSystemInfo":
           return Promise.resolve({ versions: { hadouken: "5.2.0" } });
         case "webui.list":
-          return Promise.resolve({ torrents: ["1", "2"].map(h => [h, world.running.has(h) ? 1 : 0]) });
+          return Promise.resolve({ torrents: world.listed.map(h => [h, world.running.has(h) ? 1 : 0]) });
         case "webui.getSettings":
           return Promise.resolve({ settings: [] });
         case "webui.perform": {
@@ -269,7 +276,7 @@ vi.mock("../lib/programs/downloadstation/client", async importOriginal => ({
       }
       if (method === "list") {
         const status = (id: string): string => (world.running.has(id) ? "downloading" : "paused");
-        return Promise.resolve({ tasks: ["1", "2"].map(id => ({ id, title: id, status: status(id) })) });
+        return Promise.resolve({ tasks: world.listed.map(id => ({ id, title: id, status: status(id) })) });
       }
       const keys = (params.id ?? "").split(",");
       if (method === "pause") {
@@ -295,7 +302,7 @@ vi.mock("../lib/programs/nzbvortex/client", () => ({
       if (resource === "nzb") {
         // state 2 downloads; paused or not is its own flag
         return Promise.resolve({
-          nzbs: ["1", "2"].map(id => ({ id: Number(id), state: 2, isPaused: !world.running.has(id) })),
+          nzbs: world.listed.map(id => ({ id: Number(id), state: 2, isPaused: !world.running.has(id) })),
         });
       }
       const [, key, verb] = resource.split("/");
@@ -321,7 +328,7 @@ vi.mock("../lib/programs/freebox/client", () => ({
       }
       if (method === "GET" && resource === "downloads/") {
         const status = (id: string): string => (world.running.has(id) ? "downloading" : "stopped");
-        return Promise.resolve(["1", "2"].map(id => ({ id: Number(id), name: id, type: "bt", status: status(id) })));
+        return Promise.resolve(world.listed.map(id => ({ id: Number(id), name: id, type: "bt", status: status(id) })));
       }
       const key = resource.split("/").pop() ?? "";
       if (body?.json?.status === "stopped") {
@@ -444,6 +451,7 @@ describe("K4 what a program can do decides its datapoints; a missing program pau
     it(`pauses ${type} by stopping only what runs, and resumes exactly that after a restart`, async () => {
       // every program lists the same two downloads: 1 runs, 2 does not
       const [run, idle] = ["1", "2"];
+      world.listed = [run, idle];
       world.running = new Set([run]);
       world.qbVersion = "v5.2.0";
       world.stopped = [];
@@ -464,6 +472,47 @@ describe("K4 what a program can do decides its datapoints; a missing program pau
       expect(world.started).toEqual([run]);
       expect([...world.running]).toEqual([run]);
       expect([...world.stopped, ...world.started]).not.toContain(idle);
+    });
+
+    it(`holds what starts in ${type} during the pause, whoever starts it, and resumes it with the others`, async () => {
+      const [run, idle, restarted, resumed, added, away, single] = ["1", "2", "3", "4", "5", "6", "7"];
+      world.listed = [run, idle, restarted, resumed, away, single];
+      world.running = new Set([run, single]);
+      world.qbVersion = "v5.2.0";
+      world.stopped = [];
+      world.started = [];
+      const store = pausedObject();
+      const deps = (): DriverDeps => ({ ...plainDeps(), pauseStore: objectPauseStore(store, "dl-manager.0.p.paused") });
+      const before = driverOf(type, deps());
+      await before.poll();
+      await before.command({ kind: "pauseAll" });
+      await before.poll();
+
+      // the user starts one in the program itself and adds another there; both run until the next poll
+      world.running.add(restarted);
+      world.listed.push(added);
+      world.running.add(added);
+      expect((await before.poll()).status.paused).toBe(true);
+      expect([...world.running]).toEqual([]);
+      // the user resumes one through the adapter: it waits for the end of the pause
+      await before.command({ kind: "resume", key: resumed });
+      expect((await before.poll()).status.paused).toBe(true);
+      expect(world.started).toEqual([]);
+      // the user pauses one that ran before the pause: it is no longer the pause's
+      await before.command({ kind: "pause", key: single });
+      expect((await before.poll()).status.paused).toBe(true);
+
+      // the adapter restarts, and one more was started while it was away
+      world.running.add(away);
+      const after = driverOf(type, deps());
+      expect((await after.poll()).status.paused).toBe(true);
+      expect([...world.running]).toEqual([]);
+      await after.command({ kind: "resumeAll" });
+      expect([...world.started].sort()).toEqual([run, restarted, resumed, added, away]);
+      // what the user stopped stays stopped, before the pause or during it
+      expect([...world.stopped, ...world.started]).not.toContain(idle);
+      expect(world.stopped).toContain(single);
+      expect(world.running.has(single)).toBe(false);
     });
   }
 });

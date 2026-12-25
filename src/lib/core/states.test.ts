@@ -48,6 +48,15 @@ describe("KnownStates", () => {
     expect(a.stateWrites).toBe(1);
   });
 
+  it("reads one device anew and leaves what it knows of the others", async () => {
+    const { a, k } = await setup();
+    await k.set("dev.online", { val: true, ack: true });
+    await a.setState("dev.online", { val: false, ack: true });
+    await a.setState("moved.version", { val: "4.6", ack: true });
+    await k.load("moved");
+    expect([k.get("moved.version"), k.get("dev.online")]).toEqual(["4.6", true]);
+  });
+
   it("knows what an unconditional write stored", async () => {
     const { a, k } = await setup();
     await k.load();

@@ -2,7 +2,7 @@ import { deviceIcon } from "../device-icons";
 import { errText } from "../err-text";
 import { routeState, type RouteTarget } from "./commands";
 import { addressOf, parsePrograms, type ProgramRow } from "./config";
-import { RESERVED_IDS } from "./device-id";
+import { keepOldIds, RESERVED_IDS } from "./device-id";
 import { readDevices, stampOffline, type DevicesAdapter } from "./devices";
 import { objectPauseStore, type PauseObjectAdapter } from "./emulated-pause";
 import { classify } from "./errors";
@@ -12,6 +12,7 @@ import { loginHint } from "./login-hint";
 import type { Command, DriverDeps, ProgramDriver, ProgramEntry } from "./model";
 import { redact } from "./redact";
 import { ProgramRunner, type RunnerDeps } from "./runner";
+import type { HeldIds } from "./held-ids";
 import { computeSummary, idleSummary, REACHABILITY_IDS, type SummaryInput } from "./summary";
 import { ProgramTree, writeLastEvents, type ProgramEvents, type TreeAdapter, type TreeScope } from "./tree";
 import { Serial } from "./serial";
@@ -29,8 +30,10 @@ export interface ManagerDeps {
   find: (type: string) => ProgramEntry | undefined;
   /** Actionable problems (rejected login): raised by a runner, forgotten when the program's card changes. */
   problems: RunnerDeps["problems"] & { forget(key: string): void };
-  /** Moves a program's device with everything below it to a new id (`datapoint-move.ts`). */
-  moveDevice: (oldId: string, newId: string) => Promise<void>;
+  /** Moves a program's device with everything below it to a new id (`datapoint-move.ts`) — false when it stays. */
+  moveDevice: (oldId: string, newId: string) => Promise<boolean | void>;
+  /** The ids of moves that are not complete in this run: no device is made, moved or deleted there. */
+  held?: Pick<HeldIds, "has">;
   /** My.JDownloader named the id of a program's instance (first connect) — the adapter stores it. */
   onDeviceId?: (programId: string, deviceId: string) => void;
 }
@@ -107,10 +110,16 @@ export class ProgramManager {
     }
     this.rows = parsePrograms(raw, this.deps.find);
     const existing = await readDevices(this.a);
-    await stampOffline(this.a, existing.keys());
     const ids = new Set(this.rows.map(r => r.id));
-    for (const oldId of existing.keys()) {
-      if (!ids.has(oldId)) {
+    // a device without a row is one of a deleted program — or the part of an open move that stands at its new id
+    const without = [...existing.keys()].filter(id => !ids.has(id));
+    const open = new Set(without.filter(id => this.deps.held?.has(id)));
+    await stampOffline(
+      this.a,
+      [...existing.keys()].filter(id => !open.has(id)),
+    );
+    for (const oldId of without) {
+      if (!open.has(oldId)) {
         this.a.log.debug(`${oldId} is no longer configured — removing its objects`);
         await this.a.removeObject(`${this.a.namespace}.${oldId}`, { recursive: true });
       }
@@ -141,31 +150,54 @@ export class ProgramManager {
    * @param raw the program rows (secrets readable)
    * @param moves old device id → new device id of the programs whose id changed
    * @param byCard whether a card change caused it (false: the adapter stored a learned My.JDownloader id)
-   * @returns when the change is through
+   * @returns when the change is through: the old ids of the devices that did not move — their programs run on there —,
+   *   undefined when the stop came first and nothing was taken over
    */
-  public apply(raw: unknown, moves: ReadonlyMap<string, string> = new Map(), byCard = true): Promise<void> {
+  public apply(
+    raw: unknown,
+    moves: ReadonlyMap<string, string> = new Map(),
+    byCard = true,
+  ): Promise<ReadonlySet<string> | undefined> {
     return this.changes.run(() => this.applyNow(raw, moves, byCard));
   }
 
-  private async applyNow(raw: unknown, moves: ReadonlyMap<string, string>, byCard: boolean): Promise<void> {
+  private async applyNow(
+    raw: unknown,
+    moves: ReadonlyMap<string, string>,
+    byCard: boolean,
+  ): Promise<ReadonlySet<string> | undefined> {
     if (this.stopped) {
-      return;
+      return undefined;
     }
-    const next = parsePrograms(raw, this.deps.find);
+    let next = parsePrograms(raw, this.deps.find);
     const before = new Map(this.rows.map(r => [r.id, r]));
     const nextIds = new Set(next.map(r => r.id));
+    // started anew without a line about it: the card's user changed nothing
     const moved = new Set<string>();
+    const stayed = new Set<string>();
     for (const [oldId, newId] of moves) {
       if (before.has(oldId) && nextIds.has(newId)) {
         await this.stopProgram(oldId);
-        await this.deps.moveDevice(oldId, newId);
+        const stays = (await this.deps.moveDevice(oldId, newId)) === false;
         before.delete(oldId);
-        moved.add(newId);
+        moved.add(stays ? oldId : newId);
+        if (stays) {
+          stayed.add(oldId);
+        }
       }
+    }
+    if (stayed.size) {
+      next = parsePrograms(keepOldIds(raw as Record<string, unknown>[], moves, stayed), this.deps.find);
     }
     for (const oldId of before.keys()) {
       if (!nextIds.has(oldId)) {
         await this.stopProgram(oldId);
+        if (this.deps.held?.has(oldId)) {
+          this.a.log.info(
+            `${oldId}: deleted — its move to a new id is not complete, the next start removes its datapoints`,
+          );
+          continue;
+        }
         const pattern = `${this.a.namespace}.${oldId}.*`;
         const before = Object.keys(await this.a.getForeignObjects(pattern, "state")).length;
         await this.a.removeObject(`${this.a.namespace}.${oldId}`, { recursive: true });
@@ -201,6 +233,7 @@ export class ProgramManager {
       }
     }
     await this.writeSummary();
+    return stayed;
   }
 
   /**

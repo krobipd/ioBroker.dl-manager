@@ -1,4 +1,15 @@
-import { deviceIdFor, hostPiece, ID_SCHEME, programPart, RESERVED_IDS, settleIds } from "./device-id";
+import {
+  deviceIdFor,
+  hostPiece,
+  ID_SCHEME,
+  keepOldIds,
+  leadToOpen,
+  programPart,
+  RESERVED_IDS,
+  settleIds,
+  takenIds,
+} from "./device-id";
+import { HeldIds } from "./held-ids";
 
 const none = new Set<string>();
 const local = (
@@ -158,5 +169,64 @@ describe("settleIds", () => {
     const { rows, moves } = settleIds([{ type: "aria2", key: "iob", host: "localhost" }], "iob");
     expect(rows[0].id).toBe("aria2-iob");
     expect(moves.size).toBe(0);
+  });
+
+  it("brings a row whose move has to wait to the id it was on its way to, whatever its address says by then", () => {
+    const first = settleIds([{ type: "qbittorrent", key: "nas", host: "h1" }], "iob");
+    const kept = keepOldIds(first.rows, first.moves, new Set(["qbittorrent-nas"]));
+    expect(kept).toEqual([
+      { type: "qbittorrent", host: "h1", id: "qbittorrent-nas", idPending: true, idNext: "qbittorrent-h1" },
+    ]);
+    const again = settleIds([{ ...kept[0], host: "h2" }], "iob");
+    expect(again.rows).toEqual([{ type: "qbittorrent", host: "h2", id: "qbittorrent-h1" }]);
+    expect([...again.moves]).toEqual([["qbittorrent-nas", "qbittorrent-h1"]]);
+  });
+
+  it("changes only the rows whose device stayed", () => {
+    const { rows, moves } = settleIds(
+      [
+        { type: "qbittorrent", key: "a", host: "h1" },
+        { type: "aria2", key: "b", host: "h2" },
+      ],
+      "iob",
+    );
+    expect(keepOldIds(rows, moves, new Set(["aria2-b"])).map(r => [r.id, r.idNext])).toEqual([
+      ["qbittorrent-h1", undefined],
+      ["aria2-b", "aria2-h2"],
+    ]);
+  });
+
+  it("gives no other row the id a waiting device is on its way to", () => {
+    const waiting = {
+      type: "qbittorrent",
+      host: "x",
+      id: "qbittorrent-nas",
+      idPending: true,
+      idNext: "qbittorrent-h1",
+    };
+    expect([...takenIds([waiting, { type: "aria2", key: "b" }])].sort()).toEqual([
+      "aria2-b",
+      "qbittorrent-h1",
+      "qbittorrent-nas",
+    ]);
+    const { rows } = settleIds([{ type: "qbittorrent", key: "new", host: "h1" }, waiting], "iob");
+    expect(rows.map(r => r.id)).toEqual(["qbittorrent-h1-8080", "qbittorrent-h1"]);
+  });
+
+  it("leaves a row alone while the move of its device is open in this run", () => {
+    const held = new HeldIds();
+    held.add("qbittorrent-nas", "qbittorrent-h1");
+    const row = { type: "qbittorrent", host: "h1", id: "qbittorrent-nas", idPending: true, idNext: "qbittorrent-h1" };
+    const { rows, moves } = settleIds([row], "iob", held);
+    expect(rows).toEqual([row]);
+    expect(moves.size).toBe(0);
+  });
+
+  it("leads a row to the device of an open move, whichever of its two ids the row carries", () => {
+    const open = new Map([["qbittorrent-nas", "qbittorrent-h1"]]);
+    const back = [{ type: "qbittorrent", id: "qbittorrent-nas", idPending: true, idNext: "qbittorrent-h1" }];
+    expect(leadToOpen([{ type: "qbittorrent", id: "qbittorrent-nas" }], open)).toEqual(back);
+    expect(leadToOpen([{ type: "qbittorrent", id: "qbittorrent-h1" }], open)).toEqual(back);
+    expect(leadToOpen([{ type: "aria2", id: "aria2-x" }], open)).toEqual([{ type: "aria2", id: "aria2-x" }]);
   });
 });

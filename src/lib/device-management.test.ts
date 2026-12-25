@@ -449,6 +449,14 @@ describe("adding a program", () => {
     expect(busy.host.written[0][2]).toMatchObject({ id: "qbittorrent-h5-9000-2" });
   });
 
+  it("gives a new program no id the device of another card is still on its way to", async () => {
+    const waiting = { ...qbRow, id: "qbittorrent-old", idPending: true, idNext: "qbittorrent-h9" };
+    const { dm, host } = make([waiting]);
+    await add(dm)(context({ type: "qbittorrent" }, { name: "Other", host: "h9", port: "9000" }));
+    expect(host.written[0].map(r => r.id)).toEqual(["qbittorrent-old", "qbittorrent-h9-9000"]);
+    expect(host.written[0][0]).toEqual(waiting);
+  });
+
   it("names a program on the ioBroker machine after the ioBroker host", async () => {
     const { dm, host } = make();
     await add(dm)(context({ type: "aria2" }, { name: "aria2", host: "localhost" }));

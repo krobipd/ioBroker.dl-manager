@@ -48,7 +48,7 @@ vi.mock("@iobroker/adapter-core", () => {
       this.store.getForeignObjects(p, t);
     public host = "iobhost";
     public getForeignObjectAsync = (id: string): Promise<unknown> =>
-      id.startsWith("system.adapter.")
+      id === "system.adapter.dl-manager.0"
         ? Promise.resolve(structuredClone(this.instanceObject))
         : this.store.getForeignObjectAsync(id);
     public extendForeignObjectAsync = (id: string, obj: ioBroker.PartialObject): Promise<void> => {
@@ -58,7 +58,10 @@ vi.mock("@iobroker/adapter-core", () => {
       this.instanceWrites.push({ id, obj });
       return Promise.resolve();
     };
-    public getForeignStatesAsync = (p: string): Promise<Record<string, ioBroker.State>> => this.store.getStates(p);
+    public getForeignStatesAsync = (ids: string[]): Promise<Record<string, ioBroker.State | null>> =>
+      Promise.resolve(Object.fromEntries(ids.map(id => [id, structuredClone(this.store.states.get(id) ?? null)])));
+    public getForeignStateAsync = (id: string): Promise<ioBroker.State | null> =>
+      Promise.resolve(structuredClone(this.store.states.get(id) ?? null));
     public getStateAsync = (id: string): Promise<ioBroker.State | null> => this.store.getState(id);
     public setState = (id: string, st: ioBroker.SettableState): Promise<void> => this.store.setState(id, st);
     public setStateChangedAsync = (id: string, st: ioBroker.SettableState): Promise<void> =>
@@ -144,6 +147,8 @@ interface Harness {
   getForeignObjectsAsync(p: string, t: ioBroker.ObjectType): Promise<Record<string, ioBroker.Object>>;
   getForeignObjectAsync(id: string): Promise<unknown>;
   getStatesAsync(p: string): Promise<Record<string, ioBroker.State>>;
+  getForeignStatesAsync(ids: string[]): Promise<Record<string, ioBroker.State | null>>;
+  setForeignObject(id: string, obj: ioBroker.SettableObject): Promise<void>;
   getStateAsync(id: string): Promise<ioBroker.State | null>;
 }
 
@@ -222,6 +227,17 @@ function make(
   return { h, polls: () => polls, closed: () => closed, configs };
 }
 
+/** What the device manager gets of the adapter. */
+interface Host {
+  readRows(): Promise<Record<string, unknown>[]>;
+  updateRows(change: (rows: Record<string, unknown>[]) => Record<string, unknown>[] | undefined): Promise<void>;
+  hasObject(relId: string): Promise<boolean>;
+  readState(relId: string): Promise<ioBroker.StateValue | undefined>;
+  test(row: Record<string, unknown>): Promise<unknown>;
+  iobHost(): string;
+}
+const hostOf = (h: Harness): Host => (h as unknown as { dmHost(): Host }).dmHost();
+
 describe("DownloadManagerAdapter — start", () => {
   const treeItem = (key: string, status: "completed" | "queued"): ProgramSnapshot["items"][number] => ({
     key,
@@ -266,6 +282,16 @@ describe("DownloadManagerAdapter — start", () => {
     await h.handlers.get("ready")?.();
     await flush();
     expect(h.store.objectLog).toEqual([]);
+  });
+
+  it("makes the device of a new program before anything below it", async () => {
+    const { h } = make();
+    const made: string[] = [];
+    const extend = h.store.extendObject.bind(h.store);
+    h.store.extendObject = (id, obj) => (made.push(id), extend(id, obj));
+    await h.handlers.get("ready")?.();
+    await flush();
+    expect(made.find(id => id.includes("qbittorrent-nas"))).toMatch(/qbittorrent-nas$/);
   });
 
   it("creates the channel again when a removed download comes back", async () => {
@@ -485,6 +511,13 @@ describe("DownloadManagerAdapter — start", () => {
   ])("moves a recorded datapoint whole while the deletion option %s — a move is no removal", async (_, options) => {
     const { h } = make();
     Object.assign(h.config, options);
+    // a recording instance that runs — without it a removal would ask nobody, and this test would prove nothing
+    await h.store.setForeignObject("system.adapter.history.0", {
+      type: "instance",
+      common: { getHistory: true },
+      native: {},
+    } as unknown as ioBroker.SettableObject);
+    h.store.states.set("system.adapter.history.0.alive", { val: true, ack: true, ts: 1, lc: 1, from: "x" });
     seedRows(h, [{ enabled: true, type: "qbittorrent", key: "nas", name: "NAS", host: "h1" }]);
     const old = "dl-manager.0.qbittorrent-nas";
     await h.store.setForeignObject(old, { type: "device", common: { name: "NAS" }, native: { type: "qbittorrent" } });
@@ -546,8 +579,8 @@ describe("DownloadManagerAdapter — start", () => {
     expect(h.store.objects.get(`${now}.last.finished`)?.common.custom).toEqual({
       "history.0": { enabled: true, aliasId: `${old}.last.finished` },
     });
-    expect(h.store.logs.filter(l => l.msg.includes("interrupted"))).toEqual([
-      { level: "info", msg: `${old}: a move the last stop interrupted is complete — 4 object(s)` },
+    expect(h.store.logs.filter(l => l.level !== "debug" && l.msg.includes(old))).toEqual([
+      { level: "info", msg: `Moved ${old} → ${now}` },
     ]);
     expect(polls()).toBe(1);
   });
@@ -568,27 +601,33 @@ describe("DownloadManagerAdapter — start", () => {
     expect(h.store.states.get(to)).toMatchObject({ val: "movie.mkv", ack: true, ts: 50, lc: 40 });
     expect(h.store.objects.get(to)?.common.name).toEqual({ en: "lastFinished" });
     expect((h.store.objects.get("alias.0.last")?.common as { alias: unknown }).alias).toEqual({ id: to });
-    expect(h.store.logs.some(l => l.msg === '1 "last" value(s) moved into the "last" channels')).toBe(true);
+    expect(h.store.logs.filter(l => l.msg.includes("lastFinished"))).toEqual([
+      { level: "info", msg: `Moved ${from} → ${to}` },
+    ]);
   });
 
   it("knows a device it moved while running under its new id only — object and value", async () => {
     const { h } = make();
+    const last = "dl-manager.0.qbittorrent-nas.last.finished";
+    h.store.states.set(last, { val: "movie.mkv", ack: true, ts: 50, lc: 40, q: 0, from: "x" });
     await h.handlers.get("ready")?.();
     await flush();
     const inner = h as unknown as {
-      moveDevice(from: string, to: string): Promise<void>;
       known: { get(id: string): unknown };
       states: { get(id: string): unknown };
     };
-    expect(inner.states.get("qbittorrent-nas.version")).toBe("4.6");
-    await inner.moveDevice("qbittorrent-nas", "qbittorrent-h1");
-    expect([inner.known.get("qbittorrent-nas"), inner.states.get("qbittorrent-nas.version")]).toEqual([
+    expect(inner.states.get("qbittorrent-nas.last.finished")).toBe("movie.mkv");
+    await hostOf(h).updateRows(rows => rows.map(r => ({ ...r, idPending: true })));
+    expect([inner.known.get("qbittorrent-nas"), inner.states.get("qbittorrent-nas.last.finished")]).toEqual([
       undefined,
       undefined,
     ]);
-    expect(inner.known.get("qbittorrent-h1.version")).toBeDefined();
-    expect(inner.states.get("qbittorrent-h1.version")).toBe("4.6");
-    expect(h.store.logs.some(l => l.msg.startsWith("qbittorrent-nas is now qbittorrent-h1 — "))).toBe(true);
+    expect(inner.known.get("qbittorrent-h1.last.finished")).toBeDefined();
+    // no poll writes this one: it is known because the move's result was read
+    expect(inner.states.get("qbittorrent-h1.last.finished")).toBe("movie.mkv");
+    expect(h.store.logs.filter(l => l.level === "info" && l.msg.includes("Moved"))).toEqual([
+      { level: "info", msg: "Moved dl-manager.0.qbittorrent-nas → dl-manager.0.qbittorrent-h1" },
+    ]);
   });
 
   it("reads the values a move carries with one call, not one by one", async () => {
@@ -597,36 +636,241 @@ describe("DownloadManagerAdapter — start", () => {
     await flush();
     const single: string[] = [];
     const bulk: string[] = [];
-    const { getStateAsync: one, getStatesAsync: all } = h;
+    const { getStateAsync: one, getStatesAsync: all, getForeignStatesAsync: list } = h;
     h.getStateAsync = id => (single.push(id), one(id));
     h.getStatesAsync = pattern => (bulk.push(pattern), all(pattern));
-    const inner = h as unknown as { moveDevice(from: string, to: string): Promise<void> };
-    await inner.moveDevice("qbittorrent-nas", "qbittorrent-h1");
+    h.getForeignStatesAsync = ids => (bulk.push(`${ids.length > 1} list`), list(ids));
+    const inner = h as unknown as { move(from: string, to: string): Promise<boolean> };
+    await inner.move("qbittorrent-nas", "qbittorrent-h1");
     expect(h.store.states.get("dl-manager.0.qbittorrent-h1.version")).toMatchObject({ val: "4.6" });
-    expect({ single, bulk }).toEqual({ single: [], bulk: ["dl-manager.0.*"] });
+    expect({ single, bulk }).toEqual({ single: [], bulk: ["true list"] });
   });
 
-  it("carries a value through two interrupted moves in a row", async () => {
-    const { h } = make();
-    const [first, second, last] = ["qbittorrent-a", "qbittorrent-b", "qbittorrent-h1"].map(id => `dl-manager.0.${id}`);
-    seedRows(h, [{ id: "qbittorrent-h1", enabled: true, type: "qbittorrent", name: "NAS", host: "h1" }]);
-    for (const [id, movingTo] of [
-      [first, second],
-      [second, last],
-    ]) {
-      await h.store.setForeignObject(id, {
-        type: "device",
-        common: { name: "NAS" },
-        native: { type: "qbittorrent", movingTo },
-      });
+  /**
+   * A program's device from before 0.3.0 with a value the user records.
+   *
+   * @param h the adapter
+   * @param id the device's full id
+   * @param native what its object carries besides the program type
+   * @returns when it stands
+   */
+  const seedOldDevice = async (h: Harness, id: string, native: Record<string, unknown> = {}): Promise<void> => {
+    await h.store.setForeignObject(id, {
+      type: "device",
+      common: { name: "NAS" },
+      native: { type: "qbittorrent", ...native },
+    });
+    await h.store.setForeignObject(`${id}.last`, { type: "channel", common: { name: "l" }, native: {} });
+    await h.store.setForeignObject(`${id}.last.finished`, text({ custom: { "history.0": { enabled: true } } }));
+    h.store.states.set(`${id}.last.finished`, { val: "movie.mkv", ack: true, ts: 222, lc: 200, q: 0, from: "x" });
+  };
+  /**
+   * The next start of the same installation: its database and its data folder, a new process.
+   *
+   * @param h the adapter that ran before
+   * @returns the new one
+   */
+  const restart = (h: Harness): ReturnType<typeof make> => {
+    const again = make();
+    for (const [id, obj] of h.store.objects) {
+      again.h.store.objects.set(id, structuredClone(obj));
     }
-    await h.store.setForeignObject(`${first}.last`, { type: "channel", common: { name: "l" }, native: {} });
-    await h.store.setForeignObject(`${first}.last.finished`, text());
-    h.store.states.set(`${first}.last.finished`, { val: "movie.mkv", ack: true, ts: 222, lc: 200, q: 1, from: "x" });
+    for (const [id, st] of h.store.states) {
+      again.h.store.states.set(id, structuredClone(st));
+    }
+    writeFileSync(storeFile(again.h), readFileSync(storeFile(h), "utf8"));
+    return again;
+  };
+  const oldId = "dl-manager.0.qbittorrent-nas";
+  const newId = "dl-manager.0.qbittorrent-h1";
+  const below = (h: Harness, id: string): string[] =>
+    [...h.store.objects.keys()].filter(k => k === id || k.startsWith(`${id}.`));
+  /**
+   * A database that refuses the new device's value.
+   *
+   * @param h the adapter
+   * @returns what lets it write again
+   */
+  const refuse = (h: Harness): (() => void) => {
+    const write = h.setForeignObject;
+    h.setForeignObject = (id, obj) =>
+      id === `${newId}.last.finished` ? Promise.reject(new Error("write failed")) : write(id, obj);
+    return () => (h.setForeignObject = write);
+  };
+
+  it("keeps the device and its row on the old id while something else stands at the new one — over two starts", async () => {
+    const first = make();
+    seedRows(first.h, [{ enabled: true, type: "qbittorrent", key: "nas", name: "NAS", host: "h1" }]);
+    await seedOldDevice(first.h, oldId);
+    // no device of the adapter: nothing it may touch
+    await first.h.store.setForeignObject(newId, { type: "folder", common: { name: "mine" }, native: {} });
+    await first.h.handlers.get("ready")?.();
+    await flush();
+    const second = restart(first.h);
+    await second.h.handlers.get("ready")?.();
+    await flush();
+    for (const { h, polls } of [first, second]) {
+      expect(rowsOf(h).map(r => [r.id, r.idPending, r.idNext])).toEqual([["qbittorrent-nas", true, "qbittorrent-h1"]]);
+      expect(h.store.states.get(`${oldId}.last.finished`)).toMatchObject({ val: "movie.mkv", ts: 222 });
+      expect(h.store.objects.get(`${oldId}.last.finished`)?.common.custom).toEqual({ "history.0": { enabled: true } });
+      expect(below(h, newId)).toEqual([newId]);
+      // the program runs on under the old id
+      expect([polls(), h.store.val("qbittorrent-nas.online")]).toEqual([1, true]);
+    }
+  });
+
+  it("moves the device on the next start once a leftover device no row keeps is gone from the new id", async () => {
+    const first = make();
+    seedRows(first.h, [{ enabled: true, type: "qbittorrent", key: "nas", name: "NAS", host: "h1" }]);
+    await seedOldDevice(first.h, oldId);
+    await first.h.store.setForeignObject(newId, {
+      type: "device",
+      common: { name: "left over" },
+      native: { type: "qbittorrent" },
+    });
+    await first.h.handlers.get("ready")?.();
+    await flush();
+    expect(below(first.h, newId)).toEqual([]);
+    expect(first.h.store.states.get(`${oldId}.last.finished`)).toMatchObject({ val: "movie.mkv" });
+    const { h } = restart(first.h);
     await h.handlers.get("ready")?.();
     await flush();
-    expect([...h.store.objects.keys()].filter(id => id.startsWith(first) || id.startsWith(second))).toEqual([]);
-    expect(h.store.states.get(`${last}.last.finished`)).toMatchObject({ val: "movie.mkv", ts: 222, lc: 200, q: 1 });
+    expect(below(h, oldId)).toEqual([]);
+    expect(rowsOf(h)[0]).toMatchObject({ id: "qbittorrent-h1" });
+    expect(Object.keys(rowsOf(h)[0]).filter(k => k.startsWith("id"))).toEqual(["id"]);
+    expect(h.store.states.get(`${newId}.last.finished`)).toMatchObject({ val: "movie.mkv", ts: 222 });
+  });
+
+  it.each([
+    ["whose row 0.5.0 stored with the new id already", { id: "qbittorrent-h1" }],
+    ["whose row still has the old id", { id: "qbittorrent-nas", idPending: true }],
+  ])("deletes nothing of a move that fails again at the start, %s, and completes it on the next", async (_, ids) => {
+    const first = make();
+    seedRows(first.h, [{ ...ids, enabled: true, type: "qbittorrent", name: "NAS", host: "h1" }]);
+    await seedOldDevice(first.h, oldId, { movingTo: newId });
+    await first.h.store.setForeignObject(newId, {
+      type: "device",
+      common: { name: "NAS" },
+      native: { type: "qbittorrent" },
+    });
+    refuse(first.h);
+    await first.h.handlers.get("ready")?.();
+    await flush();
+    expect(first.h.terminated).toEqual([]);
+    expect(first.h.store.states.get(`${oldId}.last.finished`)).toMatchObject({ val: "movie.mkv", ts: 222 });
+    expect(first.h.store.objects.get(oldId)?.native.movingTo).toBe(newId);
+    // both trees stay as they are; the program goes on under the old id, nothing is made below the new one
+    expect(below(first.h, newId)).toEqual([newId, `${newId}.last`]);
+    expect([first.polls(), first.h.store.val("qbittorrent-nas.online")]).toEqual([1, true]);
+    expect(rowsOf(first.h).map(r => [r.id, r.idNext])).toEqual([["qbittorrent-nas", "qbittorrent-h1"]]);
+    // one try per start, and a card change makes none either
+    await hostOf(first.h).updateRows(rows => rows.map(r => ({ ...r, name: "NAS 2" })));
+    expect(first.h.store.logs.filter(l => l.level === "warn").map(l => l.msg)).toEqual([
+      `The move of ${oldId} to ${newId} could not be completed: write failed`,
+    ]);
+
+    const { h, polls } = restart(first.h);
+    await h.handlers.get("ready")?.();
+    await flush();
+    expect(below(h, oldId)).toEqual([]);
+    expect(rowsOf(h).map(r => [r.id, r.idPending, r.idNext])).toEqual([["qbittorrent-h1", undefined, undefined]]);
+    expect(h.store.states.get(`${newId}.last.finished`)).toMatchObject({ val: "movie.mkv", ts: 222 });
+    expect([polls(), h.store.val("qbittorrent-h1.online")]).toEqual([1, true]);
+  });
+
+  it("goes on under the old id when a move of this start fails, and brings the device to its id on the next — also after its address changed", async () => {
+    const first = make();
+    seedRows(first.h, [{ enabled: true, type: "qbittorrent", key: "nas", name: "NAS", host: "h1" }]);
+    await seedOldDevice(first.h, oldId);
+    refuse(first.h);
+    await first.h.handlers.get("ready")?.();
+    await flush();
+    expect(first.h.terminated).toEqual([]);
+    expect(first.h.store.logs.filter(l => l.level === "warn").map(l => l.msg)).toEqual([
+      `The move of ${oldId} to ${newId} failed, the next start completes it: write failed`,
+    ]);
+    expect(below(first.h, newId)).toEqual([newId, `${newId}.last`]);
+    expect(first.h.store.val("qbittorrent-nas.online")).toBe(true);
+    // the card changes while the move waits: the id stays the one the device is on its way to
+    await hostOf(first.h).updateRows(rows => rows.map(r => ({ ...r, host: "h2" })));
+    expect(rowsOf(first.h)).toMatchObject([{ id: "qbittorrent-nas", host: "h2", idNext: "qbittorrent-h1" }]);
+    const { h } = restart(first.h);
+    await h.handlers.get("ready")?.();
+    await flush();
+    expect(rowsOf(h).map(r => [r.id, r.host])).toEqual([["qbittorrent-h1", "h2"]]);
+    expect(below(h, oldId)).toEqual([]);
+    expect(h.store.states.get(`${newId}.last.finished`)).toMatchObject({ val: "movie.mkv", ts: 222 });
+  });
+
+  it("stores the new id of a program that moves while it runs only once its device is there", async () => {
+    const { h } = make();
+    await h.handlers.get("ready")?.();
+    await flush();
+    const during: unknown[] = [];
+    const write = h.setForeignObject;
+    h.setForeignObject = (id, obj) => {
+      during.push(rowsOf(h).map(r => [r.id, r.deviceId, r.idNext])[0]);
+      return write(id, obj);
+    };
+    const pending = (rows: Record<string, unknown>[]): Record<string, unknown>[] =>
+      rows.map(r => ({ ...r, idPending: true, deviceId: "abc" }));
+    await hostOf(h).updateRows(pending);
+    // a stop in the middle: the row still leads to the old device, and knows where that goes
+    expect(during[0]).toEqual(["qbittorrent-nas", "abc", "qbittorrent-h1"]);
+    expect(rowsOf(h).map(r => [r.id, r.deviceId, r.idNext])).toEqual([["qbittorrent-h1", "abc", undefined]]);
+    expect(below(h, oldId)).toEqual([]);
+  });
+
+  it("keeps the running program on its old id when its move finds the new one taken", async () => {
+    const { h, polls } = make();
+    await h.handlers.get("ready")?.();
+    await flush();
+    await h.store.setForeignObject(newId, { type: "folder", common: { name: "mine" }, native: {} });
+    await hostOf(h).updateRows(rows => rows.map(r => ({ ...r, idPending: true })));
+    await flush();
+    expect(rowsOf(h).map(r => [r.id, r.idNext])).toEqual([["qbittorrent-nas", "qbittorrent-h1"]]);
+    expect(below(h, newId)).toEqual([newId]);
+    expect([polls(), h.store.val("qbittorrent-nas.online")]).toEqual([2, true]);
+  });
+
+  it("keeps a last value whose move fails twice, and completes it on the start after", async () => {
+    const first = make();
+    const from = `${oldId}.lastFinished`;
+    const to = `${oldId}.last.finished`;
+    await first.h.store.setForeignObject(oldId, {
+      type: "device",
+      common: { name: "NAS" },
+      native: { type: "qbittorrent" },
+    });
+    await first.h.store.setForeignObject(from, text());
+    first.h.store.states.set(from, { val: "movie.mkv", ack: true, ts: 222, lc: 200, q: 0, from: "x" });
+    // refuses the move's writes only: the program goes on writing its own datapoints
+    const refuseMoved = (h: Harness): void => {
+      const write = h.setForeignObject;
+      h.setForeignObject = (id, obj) =>
+        id === to && JSON.stringify(obj).includes("movedCarry")
+          ? Promise.reject(new Error("write failed"))
+          : write(id, obj);
+    };
+    const warned = (h: Harness): string[] => h.store.logs.filter(l => l.level === "warn").map(l => l.msg);
+    refuseMoved(first.h);
+    await first.h.handlers.get("ready")?.();
+    await flush();
+    expect(first.h.terminated).toEqual([]);
+    expect(first.h.store.states.get(from)).toMatchObject({ val: "movie.mkv" });
+    expect(warned(first.h)).toEqual([`The move of ${from} to ${to} failed, the next start completes it: write failed`]);
+    const second = restart(first.h);
+    refuseMoved(second.h);
+    await second.h.handlers.get("ready")?.();
+    await flush();
+    expect(second.h.store.states.get(from)).toMatchObject({ val: "movie.mkv" });
+    // one try per start
+    expect(warned(second.h)).toEqual([`The move of ${from} to ${to} could not be completed: write failed`]);
+    const { h } = restart(second.h);
+    await h.handlers.get("ready")?.();
+    await flush();
+    expect(h.store.objects.has(from)).toBe(false);
+    expect(h.store.states.get(to)).toMatchObject({ val: "movie.mkv", ts: 222 });
   });
 
   it("starts without touching its instance object when nothing is left over", async () => {
@@ -766,16 +1010,6 @@ describe("DownloadManagerAdapter — start", () => {
 });
 
 describe("DownloadManagerAdapter — device manager", () => {
-  interface Host {
-    readRows(): Promise<Record<string, unknown>[]>;
-    updateRows(change: (rows: Record<string, unknown>[]) => Record<string, unknown>[] | undefined): Promise<void>;
-    hasObject(relId: string): Promise<boolean>;
-    readState(relId: string): Promise<ioBroker.StateValue | undefined>;
-    test(row: Record<string, unknown>): Promise<unknown>;
-    iobHost(): string;
-  }
-  const hostOf = (h: Harness): Host => (h as unknown as { dmHost(): Host }).dmHost();
-
   it("takes the dm messages through the device manager — the adapter itself answers none", async () => {
     const { h } = make();
     await h.handlers.get("ready")?.();
