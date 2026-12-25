@@ -14,7 +14,15 @@ import { redact } from "./redact";
 import { ProgramRunner, type RunnerDeps } from "./runner";
 import type { HeldIds } from "./held-ids";
 import { computeSummary, idleSummary, REACHABILITY_IDS, type SummaryInput } from "./summary";
-import { ProgramTree, writeLastEvents, type ProgramEvents, type TreeAdapter, type TreeScope } from "./tree";
+import {
+  LAST_CHANNEL,
+  newest,
+  ProgramTree,
+  writeLastEvents,
+  type ProgramEvents,
+  type TreeAdapter,
+  type TreeScope,
+} from "./tree";
 import { Serial } from "./serial";
 
 /** The adapter methods the manager uses on top of the tree's. */
@@ -81,6 +89,8 @@ export class ProgramManager {
   private readonly summaries = new Serial();
   /** Programs started with the adapter whose first successful sync is still to come. */
   private readonly firstSync = new Set<string>();
+  /** A first sync has written its finish into the summary. */
+  private startNews = false;
 
   /**
    * @param deps outside services
@@ -446,13 +456,38 @@ export class ProgramManager {
       }
     }
     try {
-      await writeLastEvents((id, st) => this.a.setState(id, st), "summary", events);
+      await this.summaries.run(() => this.writeLast(events, first));
       // a failed poll changes reachability only: the sums it did not read stay, and a pauseAll the programs have not
       // confirmed yet is not confirmed by it
       await this.writeSummary(ok ? undefined : REACHABILITY_IDS);
     } catch (err: unknown) {
       this.a.log.debug(`summary not written: ${errText(err)}`);
     }
+  }
+
+  /**
+   * What a poll found finished and failed, one poll after the other: polls that end together would otherwise write the
+   * name of one download beside the time of another. What a first sync finds finished while the adapter stood: the
+   * newest of all programs stays, in whatever order they answer, and the same name from a second program is no second
+   * finish. Later each finish is written as it is seen, also when the name repeats (docs, `last.finished`).
+   *
+   * @param events what the poll found
+   * @param first the program's first sync since the start
+   */
+  private async writeLast(events: ProgramEvents, first: boolean): Promise<void> {
+    const last = `summary.${LAST_CHANNEL}`;
+    const finish = first ? newest(events.finished) : undefined;
+    const held = this.a.knownValue(`${last}.finishedTime`);
+    if (typeof finish?.finishedMs === "number" && typeof held === "number" && held >= finish.finishedMs) {
+      return;
+    }
+    const named = finish && this.startNews && this.a.knownValue(`${last}.finished`) === finish.name;
+    this.startNews ||= finish !== undefined;
+    await writeLastEvents(
+      (id, st) => (named && id === `${last}.finished` ? Promise.resolve() : this.a.setState(id, st)),
+      "summary",
+      events,
+    );
   }
 
   /**

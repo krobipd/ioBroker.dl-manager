@@ -766,6 +766,119 @@ describe("ProgramManager — user writes", () => {
     expect(w.a.val("summary.last.failed")).toBe("name-k4");
   });
 
+  describe("what finished while the adapter stood", () => {
+    const done = (name: string, finishedMs: number): DownloadItem => ({
+      ...item(name, "completed"),
+      name,
+      finishedMs,
+    });
+    /**
+     * Starts one program per finish, each with a finish older than its download, and lets them answer in this order.
+     *
+     * @param finishes name and time of the download each program finished meanwhile
+     * @param held the summary's last finish from before the stop
+     * @returns the world and what the start wrote into the summary's last finish
+     */
+    const startWith = async (
+      finishes: [string, number][],
+      held?: [string, number],
+    ): Promise<{
+      w: ReturnType<typeof world>;
+      m: ProgramManager;
+      b: { snapshot: ProgramSnapshot }[];
+      news: () => unknown[];
+    }> => {
+      const b = finishes.map(([name, at]) => ({ snapshot: snap(0, [done(name, at)]) }));
+      const w = world(Object.fromEntries(b.map((x, i) => [`h${i}`, x])));
+      const news = (): unknown[] =>
+        w.a.writeLog
+          .filter(x => x.id.startsWith("summary.last."))
+          .map(x => [x.id.slice("summary.last.".length), x.val]);
+      for (let i = 0; i < finishes.length; i++) {
+        await w.a.setState(`qbittorrent-p${i}.last.finishedTime`, { val: 1, ack: true });
+      }
+      if (held) {
+        await w.a.setState("summary.last.finished", { val: held[0], ack: true });
+        await w.a.setState("summary.last.finishedTime", { val: held[1], ack: true });
+        w.a.writeLog.length = 0;
+      }
+      const m = w.manager();
+      await m.start(finishes.map((_, i) => row("qbittorrent", `p${i}`, `h${i}`)));
+      await flush();
+      return { w, m, b, news };
+    };
+
+    it("is the newest of all programs, whichever answers last", async () => {
+      for (const order of [
+        [
+          ["new", 9000],
+          ["old", 5000],
+        ],
+        [
+          ["old", 5000],
+          ["new", 9000],
+        ],
+      ] as [string, number][][]) {
+        const { w } = await startWith(order);
+        expect([w.a.val("summary.last.finished"), w.a.val("summary.last.finishedTime")]).toEqual(["new", 9000]);
+      }
+    });
+
+    it("is written once when two programs report the same download", async () => {
+      const { news } = await startWith([
+        ["same", 5000],
+        ["same", 5000],
+      ]);
+      expect(news()).toEqual([
+        ["finished", "same"],
+        ["finishedTime", 5000],
+      ]);
+    });
+
+    it("names a download two programs finished one after the other once, with the later time", async () => {
+      const { news } = await startWith([
+        ["same", 5000],
+        ["same", 9000],
+      ]);
+      expect(news()).toEqual([
+        ["finished", "same"],
+        ["finishedTime", 5000],
+        ["finishedTime", 9000],
+      ]);
+    });
+
+    it("is written again when it has the name of the last finish before the stop", async () => {
+      const { news } = await startWith([["same", 9000]], ["same", 5000]);
+      expect(news()).toEqual([
+        ["finished", "same"],
+        ["finishedTime", 9000],
+      ]);
+    });
+
+    it("does not replace a newer finish from before the stop", async () => {
+      const { news } = await startWith([["old", 5000]], ["new", 9000]);
+      expect(news()).toEqual([]);
+    });
+
+    it("is no measure for later: each finish the running adapter sees is written, with name and time together", async () => {
+      const { w, m, b, news } = await startWith([
+        ["first", 9000],
+        ["first", 9000],
+      ]);
+      w.a.writeLog.length = 0;
+      b[0].snapshot = snap(0, [done("first", 9000), done("same", 8000)]);
+      b[1].snapshot = snap(0, [done("first", 9000), done("same", 8500)]);
+      await Promise.all([m.onUserWrite("qbittorrent-p0.paused", true), m.onUserWrite("qbittorrent-p1.paused", true)]);
+      await flush();
+      expect(news()).toEqual([
+        ["finished", "same"],
+        ["finishedTime", 8000],
+        ["finished", "same"],
+        ["finishedTime", 8500],
+      ]);
+    });
+  });
+
   it("writes no summary for a poll that ends after stop", async () => {
     const w = world({ h1: { snapshot: snap(0) } });
     // the first poll hangs in its tree write; stop then hangs in marking the program offline — the poll ends

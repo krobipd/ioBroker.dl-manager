@@ -89,7 +89,7 @@ export function lastChannelObject(): ioBroker.PartialObject {
  * @param items downloads that ended in one poll
  * @returns the one that ended last — by the program's finish time, else the last listed
  */
-function newest(items: readonly DownloadItem[]): DownloadItem | undefined {
+export function newest(items: readonly DownloadItem[]): DownloadItem | undefined {
   const at = (i: DownloadItem): number => i.finishedMs ?? -Infinity;
   return items.reduce<DownloadItem | undefined>((best, i) => (!best || at(i) >= at(best) ? i : best), undefined);
 }
