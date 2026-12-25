@@ -304,15 +304,14 @@ class DownloadManagerAdapter extends utils.Adapter {
 
   /**
    * Up to 0.2.0 the four "last" values sat directly below each device and below `summary`; they move into the `last`
-   * channel with value, recording, rooms and aliases.
+   * channel with value, recording, rooms and aliases. Where a move is still open they wait for the next start: moved on
+   * their own, they would stay behind when their device leaves.
    *
    * @param programIds the device ids of the programs
    */
   private async moveLastValues(programIds: readonly string[]): Promise<void> {
-    for (const base of ["summary", ...programIds]) {
-      const found = LAST_MOVES.filter(
-        ([from]) => this.known.get(`${base}.${from}`) !== undefined && !this.held.has(`${base}.${from}`),
-      );
+    for (const base of ["summary", ...programIds].filter(id => !this.held.has(id))) {
+      const found = LAST_MOVES.filter(([from]) => this.known.get(`${base}.${from}`) !== undefined);
       if (found.length) {
         await this.known.extend(`${base}.${LAST_CHANNEL}`, lastChannelObject());
       }

@@ -855,10 +855,13 @@ describe("DownloadManagerAdapter — start", () => {
     expect([polls(), h.store.val("qbittorrent-nas.online")]).toEqual([2, true]);
   });
 
-  it("keeps a last value whose move fails twice, and completes it on the start after", async () => {
+  it.each([
+    ["a program", oldId],
+    ["the summary", "dl-manager.0.summary"],
+  ])("keeps a last value of %s whose move fails twice, and completes it on the start after", async (_whose, base) => {
     const first = make();
-    const from = `${oldId}.lastFinished`;
-    const to = `${oldId}.last.finished`;
+    const from = `${base}.lastFinished`;
+    const to = `${base}.last.finished`;
     await first.h.store.setForeignObject(oldId, {
       type: "device",
       common: { name: "NAS" },
@@ -893,6 +896,57 @@ describe("DownloadManagerAdapter — start", () => {
     await flush();
     expect(h.store.objects.has(from)).toBe(false);
     expect(h.store.states.get(to)).toMatchObject({ val: "movie.mkv", ts: 222 });
+  });
+
+  it.each([
+    ["its values cannot be read", "getForeignStatesAsync", `${oldId}.lastFinished`],
+    ["the rooms cannot be read", "getForeignObjectsAsync", "enum.*"],
+    ["the aliases cannot be read", "getForeignObjectsAsync", "alias.*"],
+    ["an old datapoint cannot be deleted", "delObjectAsync", `${oldId}.lastFinished`],
+  ])("moves no last value of a device whose own move failed — %s", async (_why, method, refused) => {
+    const first = make();
+    seedRows(first.h, [{ enabled: true, type: "qbittorrent", key: "nas", name: "NAS", host: "h1" }]);
+    const from = `${oldId}.lastFinished`;
+    await first.h.store.setForeignObject(oldId, {
+      type: "device",
+      common: { name: "NAS" },
+      native: { type: "qbittorrent" },
+    });
+    await first.h.store.setForeignObject(from, text({ custom: { "history.0": { enabled: true } } }));
+    first.h.store.states.set(from, { val: "movie.mkv", ack: true, ts: 222, lc: 200, q: 0, from: "x" });
+    await first.h.store.setForeignObject("enum.rooms.office", {
+      type: "enum",
+      common: { name: "Office", members: [oldId, from] },
+      native: {},
+    });
+    // the first access of the device's move fails, everything after it works
+    const calls = first.h as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const real = calls[method];
+    let failed = 0;
+    calls[method] = (...args) =>
+      failed === 0 && String(args[0]) === refused
+        ? (failed++, Promise.reject(new Error("the database is busy")))
+        : real(...args);
+    await first.h.handlers.get("ready")?.();
+    await flush();
+    expect(failed).toBe(1);
+    // the device waits as a whole: its last value stays where the next start takes it along
+    expect(first.h.store.states.get(from) ?? first.h.store.states.get(`${newId}.lastFinished`)).toMatchObject({
+      val: "movie.mkv",
+    });
+    expect(first.h.store.states.get(`${oldId}.last.finished`)?.val ?? null).toBeNull();
+    const { h } = restart(first.h);
+    await h.handlers.get("ready")?.();
+    await flush();
+    const at = `${newId}.last.finished`;
+    expect(rowsOf(h).map(r => r.id)).toEqual(["qbittorrent-h1"]);
+    expect(below(h, oldId)).toEqual([]);
+    expect(h.store.states.get(at)).toMatchObject({ val: "movie.mkv", ts: 222 });
+    expect(h.store.objects.get(at)?.common.custom).toEqual({ "history.0": { enabled: true, aliasId: from } });
+    expect((h.store.objects.get("enum.rooms.office")?.common as { members: string[] }).members.sort()).toEqual(
+      [newId, at].sort(),
+    );
+    expect(h.sent.filter(args => args[1] === "deleteAll")).toEqual([]);
   });
 
   it("starts without touching its instance object when nothing is left over", async () => {
