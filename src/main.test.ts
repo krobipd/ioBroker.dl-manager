@@ -149,6 +149,7 @@ interface Harness {
   getStatesAsync(p: string): Promise<Record<string, ioBroker.State>>;
   getForeignStatesAsync(ids: string[]): Promise<Record<string, ioBroker.State | null>>;
   setForeignObject(id: string, obj: ioBroker.SettableObject): Promise<void>;
+  extendObject(id: string, obj: ioBroker.PartialObject): Promise<void>;
   getStateAsync(id: string): Promise<ioBroker.State | null>;
 }
 
@@ -800,6 +801,27 @@ describe("DownloadManagerAdapter — start", () => {
     expect(rowsOf(h).map(r => [r.id, r.host])).toEqual([["qbittorrent-h1", "h2"]]);
     expect(below(h, oldId)).toEqual([]);
     expect(h.store.states.get(`${newId}.last.finished`)).toMatchObject({ val: "movie.mkv", ts: 222 });
+  });
+
+  it("moves a device with the mark of its new id — nothing writes the device once more after the move", async () => {
+    const first = make();
+    await first.h.handlers.get("ready")?.();
+    await flush();
+    // a row that waited for its id: its device stands as today, without the mark
+    delete first.h.store.objects.get(oldId)!.native.idScheme;
+    const { h } = restart(first.h);
+    seedRows(h, [{ ...rowsOf(h)[0], idPending: true }]);
+    const extended: string[] = [];
+    const extend = h.extendObject;
+    h.extendObject = (id, obj) => {
+      extended.push(id);
+      return extend(id, obj);
+    };
+    await h.handlers.get("ready")?.();
+    await flush();
+    expect(h.store.objects.get(newId)?.native.idScheme).toBe(3);
+    expect(below(h, oldId)).toEqual([]);
+    expect(extended).toEqual([]);
   });
 
   it("stores the new id of a program that moves while it runs only once its device is there", async () => {

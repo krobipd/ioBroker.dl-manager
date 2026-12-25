@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { ActionableProblems } from "./lib/actionable-problems";
 import { CallBudget, readHeldPlaces, writeHeldPlaces } from "./lib/core/call-budget";
 import { checkPollInterval, parseMaxDownloads, parsePollInterval, parseTreeScope, rowId } from "./lib/core/config";
-import { keepOldIds, leadToOpen, settleIds } from "./lib/core/device-id";
+import { ID_SCHEME, keepOldIds, leadToOpen, settleIds } from "./lib/core/device-id";
 import { readDevices } from "./lib/core/devices";
 import { HeldIds } from "./lib/core/held-ids";
 import { ProgramManager, type ManagerAdapter } from "./lib/core/manager";
@@ -205,7 +205,8 @@ class DownloadManagerAdapter extends utils.Adapter {
 
   /**
    * How a move writes and deletes its objects: through the known tree, past the user's deletion options — a datapoint
-   * lives on under its new id, and a recording deleted here would be the series its new id goes on with.
+   * lives on under its new id, and a recording deleted here would be the series its new id goes on with. A device gets
+   * the mark of its new id with the move: the program would write the device once more for it alone.
    *
    * @param fill whether the adapter made the target itself — then it takes what it lacks
    * @returns the options of the move
@@ -213,7 +214,11 @@ class DownloadManagerAdapter extends utils.Adapter {
   private movedOptions(fill = false): MoveOptions {
     return {
       fill,
-      write: (id, obj) => this.known.replace(id, obj),
+      write: (id, obj) =>
+        this.known.replace(
+          id,
+          obj.type === "device" ? { ...obj, native: { ...obj.native, idScheme: ID_SCHEME } } : obj,
+        ),
       remove: async ids => {
         for (const id of ids) {
           await this.known.deleteMoved(id);
