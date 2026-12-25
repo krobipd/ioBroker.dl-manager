@@ -171,7 +171,7 @@ krobi's decisions for this adapter. The register with his verbatim words lives i
 - **K1** A download is the unit the user added: a JDownloader or pyLoad package with many files is one channel, likewise a torrent, an NZB job, an aria2 download.
 - **K2** One status list for all programs: every download shows the same status whatever the program (queued, downloading, waiting, paused, checking, postprocessing, seeding, completed, failed) — a Blockly script works the same for every program.
 - **K3** An unknown raw status of a program becomes "queued" instead of an error; a debug line names the raw value so it can be added.
-- **K4** What a program can do decides its datapoints; where a program lacks the global pause, the adapter emulates it: it stops only the downloads that run and later resumes exactly these, also after a restart.
+- **K4** What a program can do decides its datapoints; where a program lacks the global pause, the adapter emulates it: it stops the downloads that run and all that is added or resumed on its own during the pause. On resuming it starts exactly these, also after a restart. What the user stopped stays stopped.
 - **K5** After a rejected login the adapter asks the program no more until its card changes; one warning points at the card.
 
 <!-- core-decisions:end -->
