@@ -53,7 +53,7 @@ For details and how to disable it, see the [Sentry plugin documentation](https:/
 | SABnzbd          | 4.5.5, 5.1.3, 5.2.0                                                                                           | API key                                                                |
 | NZBGet           | 24.8, 26.3                                                                                                    | control user and password                                              |
 | aria2            | 1.37.0                                                                                                        | RPC secret                                                             |
-| pyLoad-ng        | 0.5.0b3.dev101                                                                                                | API key, or user and password                                          |
+| pyLoad-ng        | 0.5.0b3.dev101, 0.5.0b3.dev102                                                                                | API key, or user and password                                          |
 | rqbit            | 8.1.1, 9.1.0                                                                                                  | user and password, if rqbit asks for one                               |
 | rTorrent         | 0.9.8, 0.16.25, 0.16.29                                                                                       | the login of the web server in front of it, if it asks for one         |
 | Tribler          | 8.0.7, 8.4.2                                                                                                  | API key                                                                |
