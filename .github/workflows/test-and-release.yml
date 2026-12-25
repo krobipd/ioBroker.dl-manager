@@ -194,15 +194,18 @@ jobs:
       - name: Fail when the committed inventory differs from what the code produces
         run: |
           # Round 110 (audit E-M1): `git diff` sees no file that was never committed — an untracked inventory passed.
-          if ! git ls-files --error-unmatch test/objects.inventory.json > /dev/null 2>&1; then
-            echo "::error ::test/objects.inventory.json is not committed — regenerate it (npm run test:inventory) and commit it with the code"
-            exit 1
-          fi
-          if ! git diff --quiet -- test/objects.inventory.json; then
-            git diff --stat -- test/objects.inventory.json
-            echo "::error ::test/objects.inventory.json differs from what the adapter produces — regenerate it (npm run test:inventory) and commit it with the code"
-            exit 1
-          fi
+          # R204-27: the objects only another value of the settings creates stand beside it, G8 judges both
+          for dump in test/objects.inventory.json test/objects.inventory.ways.json; do
+            if ! git ls-files --error-unmatch "$dump" > /dev/null 2>&1; then
+              echo "::error ::$dump is not committed — regenerate it (npm run test:inventory) and commit it with the code"
+              exit 1
+            fi
+            if ! git diff --quiet -- "$dump"; then
+              git diff --stat -- "$dump"
+              echo "::error ::$dump differs from what the adapter produces — regenerate it (npm run test:inventory) and commit it with the code"
+              exit 1
+            fi
+          done
       - name: Judge the values a user sees
         # Every value in its list, labels that say more than the raw value and follow the system
         # language, enum values with a list, no coded raw values, every number in its unit as its recording
