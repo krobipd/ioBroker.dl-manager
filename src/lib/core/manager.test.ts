@@ -766,7 +766,7 @@ describe("ProgramManager — user writes", () => {
     expect(w.a.val("summary.last.failed")).toBe("name-k4");
   });
 
-  describe("what finished while the adapter stood", () => {
+  describe("what finished while nobody asked", () => {
     const done = (name: string, finishedMs: number): DownloadItem => ({
       ...item(name, "completed"),
       name,
@@ -858,6 +858,62 @@ describe("ProgramManager — user writes", () => {
     it("does not replace a newer finish from before the stop", async () => {
       const { news } = await startWith([["old", 5000]], ["new", 9000]);
       expect(news()).toEqual([]);
+    });
+
+    it("is no older finish of a program switched on by its card", async () => {
+      const w = world({
+        h0: { snapshot: snap(0, [done("new", 9000)]) },
+        h1: { snapshot: snap(0, [done("old", 5000)]) },
+      });
+      await seedDevice(w.a, "qbittorrent-p1");
+      await w.a.setState("qbittorrent-p0.last.finishedTime", { val: 1, ack: true });
+      await w.a.setState("qbittorrent-p1.last.finishedTime", { val: 1, ack: true });
+      const m = w.manager();
+      await m.start([row("qbittorrent", "p0", "h0"), row("qbittorrent", "p1", "h1", { enabled: false })]);
+      await flush();
+      expect(w.a.val("summary.last.finished")).toBe("new");
+      await m.apply([row("qbittorrent", "p0", "h0"), row("qbittorrent", "p1", "h1")]);
+      await flush();
+      expect(w.a.val("qbittorrent-p1.last.finished")).toBe("old");
+      expect([w.a.val("summary.last.finished"), w.a.val("summary.last.finishedTime")]).toEqual(["new", 9000]);
+    });
+
+    it("is written with its name when a program switched on later finished a newer download of the same name", async () => {
+      const w = world({
+        h0: { snapshot: snap(0, [done("same", 5000)]) },
+        h1: { snapshot: snap(0, [done("same", 9000)]) },
+      });
+      await seedDevice(w.a, "qbittorrent-p1");
+      await w.a.setState("qbittorrent-p0.last.finishedTime", { val: 1, ack: true });
+      await w.a.setState("qbittorrent-p1.last.finishedTime", { val: 1, ack: true });
+      const m = w.manager();
+      await m.start([row("qbittorrent", "p0", "h0"), row("qbittorrent", "p1", "h1", { enabled: false })]);
+      await flush();
+      w.a.writeLog.length = 0;
+      await m.apply([row("qbittorrent", "p0", "h0"), row("qbittorrent", "p1", "h1")]);
+      await flush();
+      expect(w.a.writeLog.filter(x => x.id.startsWith("summary.last.")).map(x => x.val)).toEqual(["same", 9000]);
+    });
+
+    it("is written once when a program moved before its first answer and reports the same download as another", async () => {
+      const w = world({
+        h0: { snapshot: snap(0, [done("same", 5000)]) },
+        h1: { error: new UnreachableError("down") },
+        h2: { snapshot: snap(0, [done("same", 5000)]) },
+      });
+      await w.a.setState("qbittorrent-p0.last.finishedTime", { val: 1, ack: true });
+      await w.a.setState("qbittorrent-p2.last.finishedTime", { val: 1, ack: true });
+      const m = w.manager();
+      await m.start([row("qbittorrent", "p0", "h0"), row("qbittorrent", "p1", "h1")]);
+      await flush();
+      await m.apply(
+        [row("qbittorrent", "p0", "h0"), row("qbittorrent", "p2", "h2")],
+        new Map([["qbittorrent-p1", "qbittorrent-p2"]]),
+        false,
+      );
+      await flush();
+      expect(w.a.val("qbittorrent-p2.last.finished")).toBe("same");
+      expect(w.a.writeLog.filter(x => x.id.startsWith("summary.last.")).map(x => x.val)).toEqual(["same", 5000]);
     });
 
     it("is no measure for later: each finish the running adapter sees is written, with name and time together", async () => {

@@ -40,7 +40,7 @@ class ManualClock {
 }
 
 const SNAP: ProgramSnapshot = { status: { version: "1", paused: false, downloadBps: 0 }, items: [], complete: true };
-const NO_EVENTS: ProgramEvents = { finished: [], failed: [], removedFromTree: 0 };
+const NO_EVENTS: ProgramEvents = { finished: [], failed: [], removedFromTree: 0, first: false };
 
 function makeDriver(poll: () => Promise<ProgramSnapshot>): ProgramDriver & { polls: number; commands: Command[] } {
   const d = {

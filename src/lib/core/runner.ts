@@ -254,7 +254,7 @@ export class ProgramRunner {
       this.failures++;
       await this.handle(err);
       if (!this.stopped) {
-        this.onChange({ finished: [], failed: [], removedFromTree: 0 }, false);
+        this.onChange({ finished: [], failed: [], removedFromTree: 0, first: false }, false);
       }
     }
   }

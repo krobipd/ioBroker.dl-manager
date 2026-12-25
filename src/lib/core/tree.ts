@@ -47,6 +47,8 @@ export interface ProgramEvents {
   failed: DownloadItem[];
   /** Download channels taken out of the object tree by the tree settings (scope and limit). */
   removedFromTree: number;
+  /** The tree's first sync: what it finds finished ended while nobody asked the program. */
+  first: boolean;
 }
 
 export type { TreeOptions, TreeScope } from "./visibility";
@@ -297,6 +299,7 @@ export class ProgramTree {
     const events: ProgramEvents = {
       ...transitions(snapshot.items, this.prev, this.baselineFinished),
       removedFromTree: 0,
+      first: this.prev === null,
     };
     const next = new Map<string, Status>();
     const present = new Set<string>();

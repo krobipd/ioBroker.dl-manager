@@ -173,7 +173,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: pausing a download that already stands or resuming one that already runs is no longer an error with some programs
 - Fixed: a download forced in NZBGet during its pause shows as downloading instead of paused
 - Fixed: NZBGet sizes no longer count repair files it holds back, and rTorrent labels set in ruTorrent show with their spaces and special characters
-- Fixed: after a start, the last finished download in the summary is the newest of all programs, not the one of the program that answered last
+- Fixed: after a start or once a program is switched on, the last finished download in the summary is the newest of all programs, not the one of the program that answered last
 
 ### 0.5.0 (2026-11-19) — stable
 

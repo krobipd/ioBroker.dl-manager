@@ -229,7 +229,7 @@ describe("every program does the same", () => {
       world.set("finished", "stopped", "loading");
       const driver = driverOf(c);
       const tree = {
-        sync: () => Promise.resolve({ finished: [], failed: [], removedFromTree: 0 }),
+        sync: () => Promise.resolve({ finished: [], failed: [], removedFromTree: 0, first: false }),
         markOffline: () => Promise.resolve(),
         markUnreachable: () => Promise.resolve(),
         halt: quiet,

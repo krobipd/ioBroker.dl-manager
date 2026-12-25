@@ -89,7 +89,7 @@ export class ProgramManager {
   private readonly summaries = new Serial();
   /** Programs started with the adapter whose first successful sync is still to come. */
   private readonly firstSync = new Set<string>();
-  /** A first sync has written its finish into the summary. */
+  /** A first sync of this start has written its finish into the summary, and others of the start are still to come. */
   private startNews = false;
 
   /**
@@ -447,6 +447,7 @@ export class ProgramManager {
       return;
     }
     const first = ok && this.firstSync.delete(programId);
+    const starting = this.firstSync.size > 0;
     if (events.removedFromTree > 0) {
       const line = `${programId}: removed ${events.removedFromTree} download(s) from the object tree (tree settings)`;
       if (first) {
@@ -456,7 +457,7 @@ export class ProgramManager {
       }
     }
     try {
-      await this.summaries.run(() => this.writeLast(events, first));
+      await this.summaries.run(() => this.writeLast(events, starting));
       // a failed poll changes reachability only: the sums it did not read stay, and a pauseAll the programs have not
       // confirmed yet is not confirmed by it
       await this.writeSummary(ok ? undefined : REACHABILITY_IDS);
@@ -467,22 +468,24 @@ export class ProgramManager {
 
   /**
    * What a poll found finished and failed, one poll after the other: polls that end together would otherwise write the
-   * name of one download beside the time of another. What a first sync finds finished while the adapter stood: the
-   * newest of all programs stays, in whatever order they answer, and the same name from a second program is no second
-   * finish. Later each finish is written as it is seen, also when the name repeats (docs, `last.finished`).
+   * name of one download beside the time of another. What a program's first sync finds ended while nobody asked it (the
+   * adapter stood, its card was off, its device moved): the newest of all programs stays, in whatever order they
+   * answer, and at the start the same name from a second program is no second finish. Every other finish is written as
+   * it is seen, also when the name repeats (docs, `last.finished`).
    *
    * @param events what the poll found
-   * @param first the program's first sync since the start
+   * @param starting whether programs started with the adapter have not answered yet
    */
-  private async writeLast(events: ProgramEvents, first: boolean): Promise<void> {
+  private async writeLast(events: ProgramEvents, starting: boolean): Promise<void> {
     const last = `summary.${LAST_CHANNEL}`;
-    const finish = first ? newest(events.finished) : undefined;
+    const finish = events.first ? newest(events.finished) : undefined;
+    const news = this.startNews;
+    this.startNews = starting && (news || finish !== undefined);
     const held = this.a.knownValue(`${last}.finishedTime`);
     if (typeof finish?.finishedMs === "number" && typeof held === "number" && held >= finish.finishedMs) {
       return;
     }
-    const named = finish && this.startNews && this.a.knownValue(`${last}.finished`) === finish.name;
-    this.startNews ||= finish !== undefined;
+    const named = finish && news && this.a.knownValue(`${last}.finished`) === finish.name;
     await writeLastEvents(
       (id, st) => (named && id === `${last}.finished` ? Promise.resolve() : this.a.setState(id, st)),
       "summary",
