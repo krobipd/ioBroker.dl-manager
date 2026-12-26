@@ -28,10 +28,18 @@ describe("Hadouken rows", () => {
     expect(torrentOf(row(STARTED, 0)).status).toBe(STARTED);
   });
 
-  it("tells a queued torrent that has every byte from one that still loads, and leaves a row without bits unknown", () => {
+  it("tells a queued torrent that has every byte from one that still loads", () => {
     expect(rawStatus(torrentOf(row(QUEUED, 1000)))).toBe("Status_Queued_Up");
     expect(rawStatus(torrentOf(row(QUEUED, 400)))).toBe("Status_Queued_Down");
-    expect(rawStatus(torrentOf(row(0, 400)))).toBe("");
+  });
+
+  it("calls bits it does not know queued and names them in a debug line (core decision K3)", () => {
+    for (const status of [0, 256]) {
+      const lines: string[] = [];
+      const snap = toSnapshot("5.2.0", [torrentOf(row(status, 400))], {}, false, m => lines.push(m));
+      expect(snap.items[0].status).toBe("queued");
+      expect(lines.join("\n")).toContain(`status ${status} `);
+    }
   });
 
   it("tells a started torrent that loads from one without a rate and a magnet without its metadata", () => {

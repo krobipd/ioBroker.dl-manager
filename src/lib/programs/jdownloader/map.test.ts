@@ -61,6 +61,65 @@ describe("JDownloader status of a package", () => {
     expect(lines.join("\n")).toContain("SOMETHING_NEW");
   });
 
+  it("guesses no unknown id from the way it begins (core decision K3)", () => {
+    for (const raw of ["FinalLinkState:FAILED_NEWKIND", "FinalLinkState:FINISHED_NEWKIND"]) {
+      const lines: string[] = [];
+      expect([raw, mapJdStatus(raw, m => lines.push(m))]).toEqual([raw, "queued"]);
+      expect(lines.join("\n")).toContain(raw);
+    }
+    for (const id of ["ERROR_NEWKIND", "NEWKIND"]) {
+      const raw = `ExtractionStatus:${id}`;
+      const lines: string[] = [];
+      expect([raw, mapJdStatus(raw, m => lines.push(m))]).toEqual([raw, "queued"]);
+      expect(lines.join("\n")).toContain(raw);
+    }
+  });
+
+  it("takes JDownloader's own word that a link is finished, and still names an id it does not know", () => {
+    const lines: string[] = [];
+    const done = link({ enabled: true, finished: true, ...adv("FinalLinkState", "FINISHED_NEWKIND") });
+    expect(packageStatus([done], m => lines.push(m)).status).toBe("completed");
+    expect(lines.join("\n")).toContain("FinalLinkState:FINISHED_NEWKIND");
+  });
+
+  it("calls a running link with an unknown task queued, and lets the known links of the package decide", () => {
+    const strange = link({ enabled: true, running: true, ...adv("PluginProgress", "NEW_TASK") });
+    const loads = link({ enabled: true, running: true, ...adv("PluginProgress", "DOWNLOAD") });
+    const failed = link({ enabled: true, ...adv("FinalLinkState", "FAILED") });
+    const done = link({ enabled: true, finished: true, ...adv("FinalLinkState", "FINISHED") });
+    const st = (links: JdLink[]): string => packageStatus(links, () => undefined).status;
+    expect(st([strange])).toBe("queued");
+    expect(st([strange, loads])).toBe("downloading");
+    // it still runs, so the package has not failed yet
+    expect(st([strange, failed])).toBe("queued");
+    expect(st([strange, done])).toBe("queued");
+  });
+
+  it("knows every id of JDownloader's lists (FinalLinkState, PluginTaskID, ExtractionStatus)", () => {
+    const hashes = ["CRC32", "CRC32C", "MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "WHIRLPOOL"];
+    const lines: string[] = [];
+    const st = (raw: string): string => mapJdStatus(raw, m => lines.push(m));
+    for (const id of ["FINISHED", "FINISHED_MIRROR", ...hashes.map(h => `FINISHED_${h}`)]) {
+      expect([id, st(`FinalLinkState:${id}`)]).toEqual([id, "completed"]);
+    }
+    const failed = ["FAILED", "FAILED_EXISTS", "FAILED_FATAL", "OFFLINE", "PLUGIN_DEFECT"];
+    for (const id of [...failed, ...hashes.map(h => `FAILED_${h}`)]) {
+      expect([id, st(`FinalLinkState:${id}`)]).toEqual([id, "failed"]);
+    }
+    for (const id of ["ERROR", "ERROR_PW", "ERROR_CRC", "ERROR_NOT_ENOUGH_SPACE", "ERRROR_FILE_NOT_FOUND"]) {
+      expect([id, st(`ExtractionStatus:${id}`)]).toEqual([id, "failed"]);
+    }
+    for (const id of ["NA", "IDLE", "SUCCESSFUL"]) {
+      expect([id, st(`ExtractionStatus:${id}`)]).toEqual([id, "completed"]);
+    }
+    for (const id of ["FFMPEG_INSTALLATION", "PHANTOMJS_INSTALLATION", "DECRYPTING", "PLUGIN"]) {
+      expect([id, st(`PluginProgress:${id}`)]).toEqual([id, "downloading"]);
+    }
+    // the captcha solver has no slot free (WaitForTrackerSlotPluginProcess.java)
+    expect(st("PluginProgress:WAIT_CAPTCHA_SLOT")).toBe("waiting");
+    expect(lines).toEqual([]);
+  });
+
   it("builds a link from a raw table key", () => {
     expect(jdLinkFromRaw("enabled:false").enabled).toBeUndefined();
     expect(jdLinkFromRaw("PluginProgress:DOWNLOAD").running).toBe(true);
@@ -135,6 +194,19 @@ describe("JDownloader snapshot from the recorded answers (build 48637)", () => {
       { ...jdLinkFromRaw("PluginProgress:WAIT"), packageUUID: 11 },
     ];
     expect(held(packages, links)).toEqual(["paused", "waiting"]);
+  });
+
+  it("leaves an unknown state queued while the controller is held — it may not be held at all", () => {
+    const packages = [
+      { uuid: 10, name: "strange", enabled: true },
+      { uuid: 11, name: "waits", enabled: true },
+    ];
+    const links = [
+      { ...jdLinkFromRaw("FinalLinkState:NEWKIND"), packageUUID: 10 },
+      { ...jdLinkFromRaw("none"), packageUUID: 11 },
+    ];
+    const s = toSnapshot("48637", { state: "PAUSE" }, packages, links, () => undefined);
+    expect(s.items.map(i => i.status)).toEqual(["queued", "paused"]);
   });
 
   it("maps an extracted archive to completed", () => {

@@ -140,12 +140,25 @@ describe("NZBGet status (written out, not taken from map.ts)", () => {
     }
   });
 
-  it("counts a script warning as success and reads unknown history texts by their prefix", () => {
+  it("counts a script warning as success", () => {
     expect(map("h:WARNING/SCRIPT")).toBe("completed");
-    expect(map("h:SUCCESS/NEWKIND")).toBe("completed");
-    expect(map("h:WARNING/NEWKIND")).toBe("failed");
-    expect(map("h:FAILURE/NEWKIND")).toBe("failed");
-    expect(map("h:SOMETHING")).toBe("queued");
+  });
+
+  it("guesses no unknown history text from its prefix: queued, and a debug line names it (core decision K3)", () => {
+    for (const raw of ["SUCCESS/NEWKIND", "WARNING/NEWKIND", "FAILURE/NEWKIND", "SOMETHING", "SUCCESS/ALL:more"]) {
+      const lines: string[] = [];
+      expect([raw, mapNzbStatus(`h:${raw}`, m => lines.push(m))]).toEqual([raw, "queued"]);
+      expect(lines.join("\n")).toContain(raw);
+    }
+  });
+
+  it("leaves out what the user or NZBGet deleted, and shows a deletion it does not know as queued", () => {
+    const lines: string[] = [];
+    const texts = ["DELETED/MANUAL", "DELETED/DUPE", "DELETED/GOOD", "DELETED/COPY", "DELETED/NEWKIND"];
+    const history = texts.map((Status, i) => ({ NZBID: i + 1, Name: Status, Status }));
+    const items = toSnapshot("26.3", {}, [], history, m => lines.push(m)).items;
+    expect(items.map(i => [i.name, i.status])).toEqual([["DELETED/NEWKIND", "queued"]]);
+    expect(lines.join("\n")).toContain("DELETED/NEWKIND");
   });
 
   it("does not hide post-processing behind the global pause", () => {

@@ -59,17 +59,16 @@ function errorText(code: number, error: unknown): string {
  *
  * @param files the package's files
  * @param debug debug log, names an unknown code
- * @returns status and the error of a failed file
+ * @returns status and the error of a failed file; `unknown` where the package is queued only because of an unknown code
  */
 export function packageStatus(
   files: readonly PyFile[],
   debug: (msg: string) => void,
-): { status: Status; error: string } {
-  const codes = files.map(f => num(f.status) ?? 14);
-  for (const c of codes) {
-    if (!KNOWN.has(c)) {
-      debug(`pyload: unknown file status ${c} — shown as queued`);
-    }
+): { status: Status; error: string; unknown?: true } {
+  const codes = files.map(f => num(f.status) ?? -1);
+  const strange = files.filter((_, i) => !KNOWN.has(codes[i]));
+  for (const f of strange) {
+    debug(`pyload: unknown file status ${String(f.status)} — shown as queued`);
   }
   const has = (...set: number[]): boolean => codes.some(c => set.includes(c));
   if (has(12, 7)) {
@@ -96,7 +95,7 @@ export function packageStatus(
   if (has(6)) {
     return { status: "waiting", error: "" };
   }
-  return { status: "queued", error: "" };
+  return { status: "queued", error: "", ...(strange.length > 0 ? { unknown: true } : {}) };
 }
 
 /**
@@ -146,10 +145,10 @@ export function toSnapshot(
   for (const p of recordsIn(queue, "pyLoad's get_queue_data")) {
     const pid = idIn(p, "pid", "pyLoad's get_queue_data", "number");
     const files = asRecords(p.links) as PyFile[];
-    const { status: found, error } = packageStatus(files, debug);
+    const { status: found, error, unknown } = packageStatus(files, debug);
     // a paused server starts nothing new, what runs it lets finish
     const runs = files.some(f => running.has(num(f.fid) ?? -1));
-    const status = paused && !runs ? heldStatus(found) : found;
+    const status = paused && !runs && !unknown ? heldStatus(found) : found;
     let size = 0;
     let done = 0;
     let speed = 0;

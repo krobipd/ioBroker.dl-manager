@@ -162,6 +162,25 @@ describe("SABnzbd pause of the user and its own for post-processing (api.py buil
   });
 });
 
+describe("SABnzbd statuses it does not know (core decision K3)", () => {
+  it("shows them queued under the user's pause too — the pause may not hold them", () => {
+    const lines: string[] = [];
+    const slots = ["Brandnew", "Queued"].map(status => ({ nzo_id: status, status, priority: "Normal" }));
+    const snap = toSnapshot({ paused: true, slots }, [], m => lines.push(m), true);
+    expect(snap.items.map(i => [i.key, i.status])).toEqual([
+      ["Brandnew", "queued"],
+      ["Queued", "paused"],
+    ]);
+    expect(lines.join("\n")).toContain("Brandnew");
+  });
+
+  it("reads a status that only begins like a known one as unknown", () => {
+    const lines: string[] = [];
+    expect(mapSabStatus("h:Completed:more", m => lines.push(m))).toBe("queued");
+    expect(lines.join("\n")).toContain("Completed:more");
+  });
+});
+
 describe("mapSabStatus — API boundary", () => {
   it("reads an inherited name like constructor as an unknown status, not as a table entry", () => {
     const lines: string[] = [];

@@ -97,6 +97,16 @@ describe("pyLoad snapshot from the recorded answers (0.5.0b3.dev101)", () => {
     expect(statuses(false)).toEqual(["queued", "waiting", "downloading", "completed", "failed", "waiting"]);
   });
 
+  it("leaves an unknown code queued on the paused server and names it, also one that is no number", () => {
+    for (const status of [99, "new"]) {
+      const lines: string[] = [];
+      const queue = [{ pid: 1, name: "p", links: [{ fid: 1, status }] }];
+      const s = toSnapshot("0.5.0", { pause: true }, queue, [], 0, null, m => lines.push(m));
+      expect(s.items[0].status).toBe("queued");
+      expect(lines.join("\n")).toContain(String(status));
+    }
+  });
+
   it("takes the limit in KiB/s when it is on", () => {
     const s = toSnapshot("0.5.0", {}, [], [], 0, { on: true, kib: 2000 }, () => undefined);
     expect(s.status.speedLimitBps).toBe(2000 * 1024);

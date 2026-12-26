@@ -173,14 +173,15 @@ export function sessionPaused(version: string, m: MaindataState): boolean | unde
 }
 
 /**
- * What a torrent shows while the session is paused: the pause leaves the torrent's own state as it was.
+ * What a torrent shows while the session is paused: the pause leaves the torrent's own state as it was. A state the
+ * adapter does not know stays queued (core decision K3).
  *
  * @param raw the torrent's `state`
  * @param status the status of that state
  * @returns the status it shows
  */
 function inPausedSession(raw: string, status: Status): Status {
-  if (raw === "checkingResumeData") {
+  if (raw === "checkingResumeData" || !KNOWN.has(raw)) {
     return status;
   }
   return raw === "checkingUP" ? "completed" : heldStatus(status);
@@ -203,7 +204,7 @@ export function toSnapshot(
 ): ProgramSnapshot {
   const held = sessionPaused(version, m) === true;
   const items: DownloadItem[] = Object.entries(m.torrents).map(([hash, t]) => {
-    const raw = typeof t.state === "string" ? t.state : "unknown";
+    const raw = String(t.state);
     // a forced torrent keeps its state without a rate, where qBittorrent calls every other one stalledDL
     const own = raw === "forcedDL" ? loadingStatus(nonNegative(t.dlspeed)) : mapQbState(raw, debug);
     const status = held ? inPausedSession(raw, own) : own;

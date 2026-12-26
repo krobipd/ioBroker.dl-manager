@@ -36,8 +36,7 @@ const BY_RAW = new Map<string, Status>(statusTable);
  * @returns the status
  */
 export function mapSabStatus(raw: string | number, debug: (msg: string) => void): Status {
-  const [list, status] = String(raw).split(":");
-  return statusFrom(BY_RAW, `${list}:${status}`, "sabnzbd", debug);
+  return statusFrom(BY_RAW, String(raw), "sabnzbd", debug);
 }
 
 const scaled = (v: unknown, unit: number): number | null => {
@@ -107,7 +106,8 @@ export function toSnapshot(
     const rawStatus = asText(s.status);
     let status = mapSabStatus(`q:${rawStatus}`, debug);
     if (paused && !(s.priority === "Force" && status === "downloading")) {
-      status = heldStatus(status);
+      // a status the adapter does not know stays queued (core decision K3)
+      status = BY_RAW.has(`q:${rawStatus}`) ? heldStatus(status) : status;
     } else if (status === "downloading") {
       // SABnzbd calls every running slot "Downloading" — it works on the first one, and on none while it holds itself
       status = firstDownloading && !ownHold ? "downloading" : "queued";

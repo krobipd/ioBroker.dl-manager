@@ -202,6 +202,21 @@ describe("qBittorrent snapshot from the recorded answers", () => {
     expect(statuses("v5.2.3", { session_state: true })).toMatchObject(running);
   });
 
+  it("leaves a state it does not know queued in a paused session and names it, also a missing one", () => {
+    const lines: string[] = [];
+    const m = new MaindataState();
+    const torrents = { a: { state: "brandNew" }, b: {}, c: { state: "queuedDL" } };
+    m.apply({ full_update: true, torrents, server_state: { session_state: true } });
+    const items = toSnapshot("v5.3.0", m, true, line => lines.push(line)).items;
+    expect(items.map(i => [i.key, i.status])).toEqual([
+      ["a", "queued"],
+      ["b", "queued"],
+      ["c", "paused"],
+    ]);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("brandNew");
+  });
+
   it("reads the recorded session pause of 5.3.1 — a torrent started or forced meanwhile waits too", () => {
     for (const state of ["session-paused", "paused-single-started", "paused-single-forced"]) {
       const m = new MaindataState();

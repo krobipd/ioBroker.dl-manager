@@ -44,6 +44,8 @@ const FAILED = [
   "FAILURE/FETCH",
   "FAILURE/INTERNAL_ERROR",
 ] as const;
+/** What the user or NZBGet's duplicate check deleted (daemon/queue/DownloadInfo.cpp `MakeTextStatus`) — not shown. */
+const DELETED: ReadonlySet<string> = new Set(["DELETED/MANUAL", "DELETED/DUPE", "DELETED/GOOD", "DELETED/COPY"]);
 
 /** Raw key `q:<listgroups Status>` or `h:<history Status>`; `q:*:globalPause` = download paused. */
 export const statusTable = [
@@ -60,6 +62,8 @@ export const statusTable = [
 /** From this priority on NZBGet loads a job through its pause (`FORCE_PRIORITY`, daemon/queue/DownloadInfo.h). */
 const FORCE_PRIORITY = 900;
 
+const HELD = ":globalPause";
+
 /** The table as a lookup (the globalPause row is decided in {@link mapNzbStatus}). */
 const BY_RAW: ReadonlyMap<string, Status> = new Map<string, Status>(statusTable);
 
@@ -69,26 +73,20 @@ const BY_RAW: ReadonlyMap<string, Status> = new Map<string, Status>(statusTable)
  * @returns the status
  */
 export function mapNzbStatus(raw: string | number, debug: (msg: string) => void): Status {
-  const [list, status, flag] = String(raw).split(":");
-  const known = BY_RAW.get(`${list}:${status}`);
+  const key = String(raw);
+  const held = key.endsWith(HELD);
+  const known = BY_RAW.get(held ? key.slice(0, -HELD.length) : key);
   if (known === undefined) {
-    // an unknown history text still says SUCCESS/FAILURE/WARNING before the slash
-    const prefix = list === "h" ? status.split("/")[0] : "";
-    if (prefix === "SUCCESS" || prefix === "FAILURE" || prefix === "WARNING") {
-      const done = prefix === "SUCCESS" ? "completed" : "failed";
-      debug(`nzbget: unknown status ${String(raw)} — shown as ${done}`);
-      return done;
-    }
     return unknownStatus("nzbget", raw, debug);
   }
-  if (flag === "globalPause" && (known === "queued" || known === "downloading")) {
+  if (held && (known === "queued" || known === "downloading")) {
     return "paused";
   }
   return known;
 }
 
 /**
- * One poll into the common model. A job deleted by the user (history DELETED/*) is not shown.
+ * One poll into the common model. A deleted job (`DELETED`) is not shown.
  *
  * @param version `version()`
  * @param status `status()`
@@ -133,7 +131,7 @@ export function toSnapshot(
   for (const h of recordsIn(history, "NZBGet's history")) {
     const id = idIn(h, "NZBID", "NZBGet's history", "number");
     const raw = asText(h.Status);
-    if (raw.startsWith("DELETED/")) {
+    if (DELETED.has(raw)) {
       continue;
     }
     const s = mapNzbStatus(`h:${raw}`, debug);

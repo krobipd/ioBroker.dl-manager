@@ -91,10 +91,10 @@ const LOADING: Readonly<Record<Loading, string>> = {
 /**
  * The status bits as Hadouken's own Web UI reads them (webui.js `getStatusInfo`), in its order: error, checking,
  * paused, started (seeding or loading), queued. Every row carries one of started, paused or queued (webui_list.js), so
- * the Web UI's last class, Status_Completed, never comes — an empty key would be an unknown status.
+ * the Web UI's last class, Status_Completed, never comes.
  *
  * @param t one torrent
- * @returns the raw key of the status table
+ * @returns the raw key of the status table, the bits themselves when none of them decides
  */
 export function rawStatus(t: HkTorrent): string {
   const done = num(t.row[AT.progress]) === 1000;
@@ -113,7 +113,7 @@ export function rawStatus(t: HkTorrent): string {
   if (t.status & QUEUED) {
     return done ? "Status_Queued_Up" : "Status_Queued_Down";
   }
-  return "";
+  return String(t.status);
 }
 
 /**

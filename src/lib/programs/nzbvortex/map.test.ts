@@ -20,6 +20,15 @@ describe("NZBVortex map", () => {
     expect(rawStatus(entryOf({ ...loading, isPaused: false }))).toBe("1");
   });
 
+  it("calls a state it does not know queued, also with isPaused, and names it (core decision K3)", () => {
+    for (const isPaused of [false, true]) {
+      const lines: string[] = [];
+      const entry = entryOf({ ...rows()[0], state: 25, isPaused });
+      expect(toSnapshot("3.4.3", [entry], 0, false, m => lines.push(m)).items[0].status).toBe("queued");
+      expect(lines.join("\n")).toContain("25");
+    }
+  });
+
   it("refuses an entry without a numeric id or a state", () => {
     const [loading] = rows();
     expect(() => entryOf({ ...loading, id: "11" })).toThrow(ProtocolError);

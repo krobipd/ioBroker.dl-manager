@@ -79,10 +79,12 @@ const FAILED: Readonly<Record<number, string>> = {
 
 /**
  * @param e one entry
- * @returns the raw key of the status table: done and failed stay what they are, `isPaused` goes before the rest
+ * @returns the raw key of the status table: done and failed stay what they are, `isPaused` goes before the rest — not
+ *   before a state the adapter does not know, it could be one of the two
  */
 export function rawStatus(e: NvEntry): string {
-  return e.state === 20 || FAILED[e.state] !== undefined || !e.paused ? String(e.state) : "paused";
+  const state = String(e.state);
+  return e.state === 20 || FAILED[e.state] !== undefined || !e.paused || !STATUS.has(state) ? state : "paused";
 }
 
 /**

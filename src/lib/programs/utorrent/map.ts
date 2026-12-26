@@ -9,6 +9,8 @@ export const CHECKING = 2;
 export const ERROR = 16;
 export const PAUSED = 32;
 export const QUEUED = 64;
+/** Every bit µTorrent's Web API names: beside those above start after check (4), checked (8) and loaded (128). */
+const KNOWN_BITS = STARTED | CHECKING | 4 | 8 | ERROR | PAUSED | QUEUED | 128;
 
 /** A torrent row by position (webui.js `CONST.TORRENT_*`); µTorrent Server 3.3 build 30470 sends 30 fields. */
 const AT = {
@@ -89,7 +91,7 @@ const LOADING: Readonly<Record<Loading, string>> = {
  * (seeding or loading), checking, error, queued, finished, stopped.
  *
  * @param t one torrent
- * @returns the raw key of the status table
+ * @returns the raw key of the status table, the bits themselves when only one it does not know could tell more
  */
 export function rawStatus(t: UtTorrent): string {
   const done = num(t.row[AT.progress]) === 1000;
@@ -108,6 +110,9 @@ export function rawStatus(t: UtTorrent): string {
   }
   if (t.status & QUEUED) {
     return done ? "Status_Queued_Up" : "Status_Queued_Down";
+  }
+  if (t.status & ~KNOWN_BITS) {
+    return String(t.status);
   }
   return done ? "Status_Completed" : "Status_Incomplete";
 }

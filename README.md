@@ -171,6 +171,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: the log line of pause all names a program that refused apart from one that was not reachable
 - Fixed: a script testing a connection gets the error as its answer when the test itself fails
 - Fixed: pausing a download that already stands or resuming one that already runs is no longer an error with some programs
+- Fixed: a status of a program that the adapter does not know shows as queued in every program instead of a guessed one
 - Fixed: a download forced in NZBGet during its pause shows as downloading instead of paused
 - Fixed: NZBGet sizes no longer count repair files it holds back, and rTorrent labels set in ruTorrent show with their spaces and special characters
 - Fixed: after a start or once a program is switched on, the last finished download in the summary is the newest of all programs, not the one of the program that answered last

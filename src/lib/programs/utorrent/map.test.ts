@@ -37,6 +37,18 @@ describe("µTorrent's rows", () => {
     expect(rawStatus(torrentOf(row(136)))).toBe("Status_Incomplete");
   });
 
+  it("calls bits it does not know queued, not stopped, and names them in a debug line (core decision K3)", () => {
+    for (const progress of [500, 1000]) {
+      const lines: string[] = [];
+      const t = torrentOf(row(136 | 256, { 4: progress }));
+      expect(toSnapshot("3.3.0.30470", [t], [], false, m => lines.push(m)).items[0].status).toBe("queued");
+      expect(lines.join("\n")).toContain("392");
+    }
+    // a bit it knows decides, whatever stands beside it
+    expect(item(201 | 256).status).toBe("downloading");
+    expect(item(0).status).toBe("paused");
+  });
+
   it("tells a started torrent that loads from one without a rate and a magnet without its metadata", () => {
     expect(item(201).status).toBe("downloading");
     // recording `finished`: "Finding peers", 0 B/s

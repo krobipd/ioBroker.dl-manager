@@ -35,8 +35,17 @@ export interface JdLink {
   finishedDate?: number;
 }
 
-const FINAL_OK = /^FINISHED/;
-const FINAL_FAILED = /^FAILED|^OFFLINE$|^PLUGIN_DEFECT$/;
+/** JDownloader's hash checks, each a `FINISHED_…` and a `FAILED_…` (FinalLinkState.java). */
+const HASHES = ["CRC32", "CRC32C", "MD5", "SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "WHIRLPOOL"];
+const FINAL_OK: ReadonlySet<string> = new Set(["FINISHED", "FINISHED_MIRROR", ...HASHES.map(h => `FINISHED_${h}`)]);
+const FINAL_FAILED: ReadonlySet<string> = new Set([
+  "FAILED",
+  "FAILED_EXISTS",
+  "FAILED_FATAL",
+  "OFFLINE",
+  "PLUGIN_DEFECT",
+  ...HASHES.map(h => `FAILED_${h}`),
+]);
 const PLUGIN_TASKS = new Set([
   "CAPTCHA",
   "DOWNLOAD",
@@ -52,20 +61,19 @@ const PLUGIN_TASKS = new Set([
   "PLUGIN",
   "USERIO",
   "MOVE_FILE",
+  "WAIT_CAPTCHA_SLOT",
 ]);
 const POST_TASKS = new Set(["EXTRACTION", "FFMPEG", "FLV_FIXER", "CONVERT", "MOVE_FILE"]);
-const WAIT_TASKS = new Set(["WAIT", "CAPTCHA", "USERIO"]);
-const EXTRACTION = new Set([
-  "NA",
-  "IDLE",
-  "RUNNING",
-  "ERROR_PW",
+const WAIT_TASKS = new Set(["WAIT", "CAPTCHA", "USERIO", "WAIT_CAPTCHA_SLOT"]);
+/** The failed extractions — JDownloader itself writes `ERRROR` (ExtractionStatus.java). */
+const EXTRACT_FAILED: ReadonlySet<string> = new Set([
   "ERROR",
-  "SUCCESSFUL",
+  "ERROR_PW",
   "ERROR_CRC",
   "ERROR_NOT_ENOUGH_SPACE",
   "ERRROR_FILE_NOT_FOUND",
 ]);
+const EXTRACTION: ReadonlySet<string> = new Set(["NA", "IDLE", "RUNNING", "SUCCESSFUL", ...EXTRACT_FAILED]);
 
 const idOf = (l: JdLink, key: string): string => {
   const id = l.advancedStatus?.[key]?.id;
@@ -73,48 +81,60 @@ const idOf = (l: JdLink, key: string): string => {
 };
 
 /**
- * The status of a package from its links. The localized `status` text is only handed on as the error.
+ * The status of a package from its links. The localized `status` text is only handed on as the error. A link whose state
+ * the adapter does not know decides nothing: the other links do, and a package without such a link is queued (core
+ * decision K3). `finished` is JDownloader's own word and holds without the id beside it.
  *
  * @param links the package's links
  * @param debug debug log, names a state id the adapter does not know
- * @returns status and error text
+ * @returns status and error text; `unknown` where the package is queued only because of an unknown state
  */
 export function packageStatus(
   links: readonly JdLink[],
   debug: (msg: string) => void,
-): { status: Status; error: string } {
+): { status: Status; error: string; unknown?: true } {
+  const strange = new Set<JdLink>();
   for (const l of links) {
     const final = idOf(l, "FinalLinkState");
     const task = idOf(l, "PluginProgress");
     const extraction = idOf(l, "ExtractionStatus");
-    if (final && !FINAL_OK.test(final) && !FINAL_FAILED.test(final)) {
+    if (final && !FINAL_OK.has(final) && !FINAL_FAILED.has(final)) {
       debug(`jdownloader: unknown state FinalLinkState:${final} (${l.name}) — not mapped`);
+      if (l.finished !== true) {
+        strange.add(l);
+      }
     }
     if (task && !PLUGIN_TASKS.has(task)) {
       debug(`jdownloader: unknown state PluginProgress:${task} (${l.name}) — not mapped`);
+      if (l.running === true) {
+        strange.add(l);
+      }
     }
     if (extraction && !EXTRACTION.has(extraction)) {
       debug(`jdownloader: unknown state ExtractionStatus:${extraction} (${l.name}) — not mapped`);
+      strange.add(l);
     }
   }
+  const known = links.filter(l => !strange.has(l));
   const running = links.some(l => l.running === true);
   const task = (ids: ReadonlySet<string>): boolean =>
-    links.some(l => l.running === true && ids.has(idOf(l, "PluginProgress")));
+    known.some(l => l.running === true && ids.has(idOf(l, "PluginProgress")));
   // what still loads counts more than an archive already unpacked beside it
   if (task(new Set(["DOWNLOAD"]))) {
     return { status: "downloading", error: "" };
   }
-  if (links.some(l => idOf(l, "ExtractionStatus") === "RUNNING") || task(POST_TASKS)) {
+  if (known.some(l => idOf(l, "ExtractionStatus") === "RUNNING") || task(POST_TASKS)) {
     return { status: "postprocessing", error: "" };
   }
-  const extractError = links.find(l => idOf(l, "ExtractionStatus").startsWith("ERR"));
+  const extractError = known.find(l => EXTRACT_FAILED.has(idOf(l, "ExtractionStatus")));
   if (extractError && !running) {
     return { status: "failed", error: asText(extractError.status) };
   }
-  if (links.length > 0 && links.every(l => l.finished === true)) {
+  const all = (is: (l: JdLink) => boolean): boolean => links.length > 0 && strange.size === 0 && links.every(is);
+  if (all(l => l.finished === true)) {
     return { status: "completed", error: "" };
   }
-  const failed = links.find(l => FINAL_FAILED.test(idOf(l, "FinalLinkState")));
+  const failed = known.find(l => FINAL_FAILED.has(idOf(l, "FinalLinkState")));
   if (failed && !running) {
     return { status: "failed", error: asText(failed.status) };
   }
@@ -124,13 +144,17 @@ export function packageStatus(
   if (task(new Set(["HASH"]))) {
     return { status: "checking", error: "" };
   }
-  if (links.length > 0 && links.every(l => l.enabled !== true || l.skipped === true)) {
+  if (all(l => l.enabled !== true || l.skipped === true)) {
     return { status: "paused", error: "" };
   }
-  if (links.some(l => l.advancedStatus?.ConditionalSkipReason !== undefined)) {
+  // the reason itself says that the link waits — JDownloader sends some without an id (DownloadsAPIV2Impl.java)
+  if (known.some(l => l.advancedStatus?.ConditionalSkipReason !== undefined)) {
     return { status: "waiting", error: "" };
   }
-  return { status: running ? "downloading" : "queued", error: "" };
+  if (known.some(l => l.running === true)) {
+    return { status: "downloading", error: "" };
+  }
+  return { status: "queued", error: "", ...(strange.size > 0 ? { unknown: true } : {}) };
 }
 
 /**
@@ -146,7 +170,7 @@ export function jdLinkFromRaw(raw: string): JdLink {
     case "FinalLinkState":
       return {
         ...base,
-        finished: FINAL_OK.test(value) || undefined,
+        finished: FINAL_OK.has(value) || undefined,
         advancedStatus: { FinalLinkState: { id: value } },
       };
     case "ExtractionStatus":
@@ -257,10 +281,12 @@ export function toSnapshot(
   for (const p of recordsIn(packages, "JDownloader's queryPackages")) {
     const key = idIn(p, "uuid", "JDownloader's queryPackages", "number");
     const own = linkList?.filter(l => l.packageUUID === p.uuid) ?? null;
-    const { status: found, error } = own ? packageStatus(own, debug) : { status: fromPackage(p), error: "" };
+    const read: ReturnType<typeof packageStatus> = own
+      ? packageStatus(own, debug)
+      : { status: fromPackage(p), error: "" };
     // a held controller starts nothing new, what runs it lets finish
     const runs = p.running === true || own?.some(l => l.running === true);
-    const status = paused && !runs ? heldStatus(found) : found;
+    const status = paused && !runs && !read.unknown ? heldStatus(read.status) : read.status;
     const added = (own ?? []).map(l => l.addedDate).filter((v): v is number => typeof v === "number" && v > 0);
     const done = (own ?? []).map(l => l.finishedDate).filter((v): v is number => typeof v === "number" && v > 0);
     items.push({
@@ -273,7 +299,7 @@ export function toSnapshot(
       etaSeconds: eta(p.eta, []),
       addedMs: added.length ? Math.min(...added) : null,
       finishedMs: status === "completed" && done.length ? Math.max(...done) : null,
-      error,
+      error: read.error,
     });
   }
   return {
