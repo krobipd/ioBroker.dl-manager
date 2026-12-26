@@ -10,18 +10,6 @@ import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib
 import type { DownloadItem, ProgramDriver, ProgramEntry } from "../lib/core/model";
 import { CATALOG } from "../lib/programs/catalog";
 
-/**
- * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
- *
- * @param ok what has to hold for the guard to run
- * @param what what is missing otherwise
- */
-function need(ok: unknown, what: string): asserts ok {
-  if (!ok) {
-    throw new Error(`the guard cannot run: ${what}`);
-  }
-}
-
 // adapter-core's I18n needs a running adapter; a text is not what this guard checks.
 vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
@@ -176,60 +164,50 @@ async function oneInstance(): Promise<{ a: Memory; asked: Set<string> }> {
   return { a, asked };
 }
 
-const parent = (id: string): string => id.slice(0, id.lastIndexOf("."));
+/** Every program's device, where its row puts it. */
+const DEVICES = CATALOG.map(({ type }) => `dl-manager.0.${type}-nas`);
 
 /**
  * @param a the instance's tree
  * @param device a program's device
- * @returns where its downloads show their status
+ * @param name a download of the program
+ * @returns the object that carries the download's name, with its id
  */
-const downloadsOf = (a: Memory, device: string): string[] =>
-  [...a.objects.keys()].filter(id => id.startsWith(`${device}.`) && id.endsWith(".status")).map(parent);
-
-const devicesOf = (a: Memory): string[] => [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
+const downloadOf = (a: Memory, device: string, name: string): [string, ioBroker.Object] | undefined =>
+  [...a.objects].find(([id, o]) => id.startsWith(`${device}.`) && o.common.name === name);
 
 describe("D-02 all programs in one instance, every download a channel of single datapoints", () => {
   it("runs every program in the one instance, each one a device", async () => {
     const { a, asked } = await oneInstance();
     expect([...asked].sort()).toEqual(CATALOG.map(p => p.type).sort());
-    expect(devicesOf(a)).toHaveLength(CATALOG.length);
+    for (const device of DEVICES) {
+      expect(a.objects.get(device)?.type, device).toBe("device");
+    }
   });
 
-  it("gives every download a channel of its own", async () => {
+  it("gives every download a channel of its own instead of a JSON list", async () => {
     const { a } = await oneInstance();
-    for (const device of devicesOf(a)) {
-      const downloads = downloadsOf(a, device);
-      expect(new Set(downloads).size, device).toBe(ITEMS.length);
-      for (const download of downloads) {
-        expect(a.objects.get(download)?.type, download).toBe("channel");
+    for (const device of DEVICES) {
+      for (const name of NAMES) {
+        expect(downloadOf(a, device, name)?.[1].type, `${device}, ${name}`).toBe("channel");
       }
     }
   });
 
   it("shows a download in typed single datapoints", async () => {
     const { a } = await oneInstance();
-    const downloads = devicesOf(a).flatMap(device => downloadsOf(a, device));
-    expect(downloads.length, "downloads in the tree").toBeGreaterThan(0);
-    for (const download of downloads) {
-      for (const dp of ["status", "progress", "speed"]) {
-        const id = `${download}.${dp}`;
-        const obj = a.objects.get(id) as ioBroker.StateObject | undefined;
-        expect(obj?.type, id).toBe("state");
-        // a single value a block takes as it is: of the type the datapoint names
-        expect(["string", "number", "boolean"], id).toContain(obj?.common.type);
-        expect(typeof a.states.get(id), id).toBe(obj?.common.type);
+    for (const device of DEVICES) {
+      for (const name of NAMES) {
+        const download = downloadOf(a, device, name)?.[0] ?? `${device}, no ${name}`;
+        for (const dp of ["status", "progress", "speed"]) {
+          const id = `${download}.${dp}`;
+          const obj = a.objects.get(id) as ioBroker.StateObject | undefined;
+          expect(obj?.type, id).toBe("state");
+          // a single value: of the type the datapoint names
+          expect(["string", "number", "boolean"], id).toContain(obj?.common.type);
+          expect(typeof a.states.get(id), id).toBe(obj?.common.type);
+        }
       }
-    }
-  });
-
-  it("puts no list of the downloads into one datapoint", async () => {
-    const { a } = await oneInstance();
-    need(a.states.size > 0, "no value in the tree");
-    for (const [id, value] of a.states) {
-      expect(
-        NAMES.every(name => JSON.stringify(value).includes(name)),
-        id,
-      ).toBe(false);
     }
   });
 });

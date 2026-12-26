@@ -600,7 +600,7 @@ describe("K4 what a program can do decides its datapoints; a missing program pau
       await before.poll();
       await before.command({ kind: "resume", key: resumed });
       expect((await before.poll()).status.paused).toBe(true);
-      expect(world.started).toEqual([]);
+      expect(world.running.has(resumed)).toBe(false);
       await before.command({ kind: "resumeAll" });
       expect([...world.running].sort()).toEqual([run, resumed]);
     });

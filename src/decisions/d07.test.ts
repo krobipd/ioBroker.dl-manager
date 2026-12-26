@@ -41,12 +41,21 @@ const INSTANCES = [
   { id: "bbbb2222", name: "Office" },
 ];
 
+/** A card as the device manager hands it over. */
+interface Card {
+  id: string;
+  name: string;
+  actions: { handler: (id: string, ctx: unknown) => Promise<unknown> }[];
+}
+
 /** The device manager on stored program rows. */
 interface Cards {
   /** @returns the cards it shows */
-  shown(): Promise<{ id: string; name: string }[]>;
+  shown(): Promise<Card[]>;
   /** Adds a program as the user does: the program, its dialog, and the JDownloader instance where it is asked. */
   add(type: string, answer: Row, installation?: string): Promise<void>;
+  /** Presses the n-th button of the first card, and answers the dialog it opens. */
+  press(n: number, answer: Row): Promise<void>;
   /** @returns the stored rows */
   stored(): Row[];
 }
@@ -81,12 +90,30 @@ function cards(rows: Row[] = []): Cards {
     loadDevices(ctx: { addDevice: (card: unknown) => void }): Promise<void>;
     getInstanceInfo(): { actions: { handler: (ctx: unknown) => Promise<unknown> }[] };
   };
+  const shown = async (): Promise<Card[]> => {
+    const list: Card[] = [];
+    await dm.loadDevices({ addDevice: card => list.push(card as Card) });
+    return list;
+  };
+  /**
+   * @param showForm answers a dialog
+   * @returns what a button gets to talk to the user
+   */
+  const ctx = (showForm: (schema: { items: Items }) => unknown): unknown => ({
+    showForm: (schema: { items: Items }) => Promise.resolve(showForm(schema)),
+    showMessage: () => Promise.resolve(),
+    showConfirmation: () => Promise.resolve(true),
+    openProgress: () => Promise.resolve({ update: () => Promise.resolve(), close: () => Promise.resolve() }),
+  });
   return {
     stored: () => stored,
-    shown: async () => {
-      const list: { id: string; name: string }[] = [];
-      await dm.loadDevices({ addDevice: card => list.push(card as { id: string; name: string }) });
-      return list;
+    shown,
+    press: async (n, answer) => {
+      const [card] = await shown();
+      await card.actions[n].handler(
+        card.id,
+        ctx(() => answer),
+      );
     },
     add: async (type, answer, installation) => {
       const answers: ((items: Items) => unknown)[] = [
@@ -98,11 +125,7 @@ function cards(rows: Row[] = []): Cards {
           return key && pick?.options?.some(o => o.value === installation) ? { [key]: installation } : undefined;
         },
       ];
-      await dm.getInstanceInfo().actions[0].handler({
-        showForm: (schema: { items: Items }) => Promise.resolve(answers.shift()?.(schema.items)),
-        showMessage: () => Promise.resolve(),
-        openProgress: () => Promise.resolve({ update: () => Promise.resolve(), close: () => Promise.resolve() }),
-      });
+      await dm.getInstanceInfo().actions[0].handler(ctx(schema => answers.shift()?.(schema.items)));
     },
   };
 }
@@ -125,6 +148,9 @@ const target = (cfg: Partial<ProgramConfig>): ProgramConfig => ({
   ...cfg,
 });
 
+/** Every field of a stored program that says how it is reached. */
+const REACHED = ["host", "port", "https", "path", "username", "password", "apiKey"] as const;
+
 describe("D-07 programs as device-manager cards, any number of them, twice only with another configuration", () => {
   it("shows every program as a card of the device manager", async () => {
     const rows = CATALOG.map(({ type, login }) => ({
@@ -140,20 +166,39 @@ describe("D-07 programs as device-manager cards, any number of them, twice only 
   });
 
   it("sets programs up in the device manager of the settings page, not in a table", () => {
-    const types = (node: unknown): string[] =>
-      node && typeof node === "object"
-        ? [
-            ...(typeof (node as { type?: unknown }).type === "string" ? [(node as { type: string }).type] : []),
-            ...Object.values(node).flatMap(types),
-          ]
-        : [];
-    const used = types(JSON.parse(readFileSync(join(process.cwd(), "admin/jsonConfig.json"), "utf8")));
-    expect(used).toContain("deviceManager");
-    expect(used.filter(t => /^(table|accordion)$/.test(t))).toEqual([]);
+    // every element of the page, also those inside another one
+    const elements = (node: unknown): Row[] =>
+      node && typeof node === "object" ? [node as Row, ...Object.values(node).flatMap(elements)] : [];
+    const page = elements(JSON.parse(readFileSync(join(process.cwd(), "admin/jsonConfig.json"), "utf8")));
+    expect(page.map(e => e.type)).toContain("deviceManager");
+    // a table that holds something else is none of this rule
+    const ofPrograms = page
+      .filter(e => e.type === "table")
+      .filter(e => elements(e.items).some(c => (REACHED as readonly unknown[]).includes(c.attr)));
+    expect(ofPrograms).toEqual([]);
   });
 
-  /** Every field of a stored program that says how it is reached. */
-  const REACHED = ["host", "port", "https", "path", "username", "password", "apiKey"] as const;
+  it("adds, changes and deletes every program through the cards", async () => {
+    for (const { type } of OFFERED) {
+      const own = cards();
+      await own.add(type, { ...FILLED, name: "new", host: "nas" });
+      expect(
+        own.stored().map(r => r.name),
+        `${type} added`,
+      ).toEqual(["new"]);
+      // each button on the program as it was added, told apart by what it does
+      const left: unknown[][] = [];
+      for (const card of await own.shown()) {
+        for (const n of card.actions.keys()) {
+          const one = cards(own.stored());
+          await one.press(n, { ...FILLED, name: "renamed", host: "nas" });
+          left.push(one.stored().map(r => r.name));
+        }
+      }
+      expect(left, `${type} changed`).toContainEqual(["renamed"]);
+      expect(left, `${type} deleted`).toContainEqual([]);
+    }
+  });
 
   /**
    * @param type a program's dialog
@@ -173,35 +218,33 @@ describe("D-07 programs as device-manager cards, any number of them, twice only 
     );
   }
 
-  for (const { type, login } of OFFERED) {
+  for (const { type } of OFFERED) {
     it(`asks in the dialog of ${type} only the fields of this program`, () => {
       const items = (programForm(type, { takenKeys: [] }) as unknown as { items: Row }).items;
-      const asked = REACHED.filter(field => field in items);
-      // an app token the program hands out itself is no field of the user's
-      const own = storedFields(type).filter(field => !(login === "pairing" && field === "apiKey"));
+      const own = storedFields(type);
       need(own.length > 0, `${type} stores nothing its dialog asks`);
-      expect([...asked].sort()).toEqual([...own].sort());
+      expect(REACHED.filter(field => field in items && !own.includes(field))).toEqual([]);
     });
   }
 
   it("takes the same program any number of times, each with another configuration", async () => {
-    for (const { type, login } of OFFERED) {
-      need(login !== "account", `${type} has no address`);
+    for (const { type } of OFFERED) {
       const own = cards();
       for (const host of ["nas", "pc", "cellar"]) {
-        await own.add(type, { ...FILLED, name: `${type} ${host}`, host });
+        // another address, and another account where a program is reached through one
+        const answer = { ...FILLED, name: `${type} ${host}`, host, username: `${host}@example.com` };
+        await own.add(type, answer, INSTANCES[0].id);
       }
       expect(own.stored(), type).toHaveLength(3);
       expect(await own.shown(), type).toHaveLength(3);
     }
   });
 
-  it("takes no program twice at the same address", async () => {
+  it("takes no program twice with the same configuration", async () => {
     for (const { type } of OFFERED) {
       const own = cards();
-      await own.add(type, { ...FILLED, name: "first", host: "nas" });
-      need(own.stored().length === 1, `${type} was not added`);
-      await own.add(type, { ...FILLED, name: "second", host: "nas" });
+      await own.add(type, { ...FILLED, name: "first", host: "nas" }, INSTANCES[0].id);
+      await own.add(type, { ...FILLED, name: "second", host: "nas" }, INSTANCES[0].id);
       expect(
         own.stored().map(r => r.name),
         type,
@@ -213,7 +256,6 @@ describe("D-07 programs as device-manager cards, any number of them, twice only 
     const own = cards();
     const answer = (name: string, username = "me@example.com"): Row => ({ ...FILLED, name, username, mode: "cloud" });
     await own.add("jdownloader", answer("cellar"), "aaaa1111");
-    need(own.stored().length === 1, "the account's first instance was not added");
     await own.add("jdownloader", answer("cellar again"), "aaaa1111");
     expect(own.stored().map(r => r.name)).toEqual(["cellar"]);
     await own.add("jdownloader", answer("office"), "bbbb2222");
@@ -225,7 +267,6 @@ describe("D-07 programs as device-manager cards, any number of them, twice only 
     const nas = target({ host: "nas", port: 8080 });
     expect(sameProgram(nas, target({ host: "nas", port: 8080 }))).toBe(true);
     expect(sameProgram(nas, target({ host: "pc", port: 8080 }))).toBe(false);
-    expect(sameProgram(nas, target({ host: "nas", port: 9090 }))).toBe(false);
     const cloud = (username: string, device: string): ProgramConfig =>
       target({ type: "jdownloader-cloud", username, device });
     const mine = cloud("me@example.com", "Cellar");

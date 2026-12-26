@@ -734,8 +734,8 @@ describe("D-04 removing a download, with its files where the switch says so", ()
 
   it("asks the question with a switch in the admin, in general and on the card of every program that can delete", () => {
     expect(generalField?.type).toBe("checkbox");
-    for (const info of CATALOG) {
-      expect(cardSwitch(info)?.[1].type, info.type).toBe(DELETES.includes(info) ? "checkbox" : undefined);
+    for (const info of DELETES) {
+      expect(cardSwitch(info)?.[1].type, info.type).toBe("checkbox");
     }
   });
 
@@ -807,10 +807,17 @@ describe("D-04 removing a download, with its files where the switch says so", ()
       return objects.has(id);
     };
     need(GENERAL, "the settings page asks nothing");
-    for (const files of [false, true]) {
-      expect(await stays({ [GENERAL]: files, deleteRecordedStates: false }), `files switch ${files}`).toBe(true);
-      expect(await stays({ [GENERAL]: files, deleteRecordedStates: true }), `files switch ${files}`).toBe(false);
+    const outcomes: boolean[] = [];
+    for (const deleteRecordedStates of [false, true]) {
+      const [keepsFiles, deletesFiles] = [
+        await stays({ [GENERAL]: false, deleteRecordedStates }),
+        await stays({ [GENERAL]: true, deleteRecordedStates }),
+      ];
+      expect(deletesFiles, `the other switch ${deleteRecordedStates}`).toBe(keepsFiles);
+      outcomes.push(keepsFiles);
     }
+    // it is the other switch that decides it
+    expect(outcomes[0]).not.toBe(outcomes[1]);
   });
 
   it("stands off after the update and on a new installation, in general and at every program", async () => {

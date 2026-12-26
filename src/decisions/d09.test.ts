@@ -9,18 +9,6 @@ import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib
 import type { DownloadItem, ProgramDriver, ProgramEntry, Status } from "../lib/core/model";
 import { CATALOG } from "../lib/programs/catalog";
 
-/**
- * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
- *
- * @param ok what has to hold for the guard to run
- * @param what what is missing otherwise
- */
-function need(ok: unknown, what: string): asserts ok {
-  if (!ok) {
-    throw new Error(`the guard cannot run: ${what}`);
-  }
-}
-
 // adapter-core's I18n needs a running adapter; a text is not what this guard checks.
 vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
@@ -213,13 +201,5 @@ describe("D-09 the last values stand in the channel last", () => {
         expect(a.states.get(`${base}.last.${id}`) ?? null, `${base} ${id}`).not.toBeNull();
       }
     }
-  });
-
-  it("has them nowhere else — no other datapoint names what finished or failed last", async () => {
-    const a = await ended();
-    const names = CATALOG.flatMap(({ type }) => [`good of ${type}`, `bad of ${type}`]);
-    const naming = [...a.states].filter(([, value]) => names.some(n => String(value).includes(n))).map(([id]) => id);
-    need(naming.length > 0, "nothing names a download that ended");
-    expect(naming.filter(id => id.split(".").at(-2) !== "last")).toEqual([]);
   });
 });

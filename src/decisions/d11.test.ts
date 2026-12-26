@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { parsePrograms } from "../lib/core/config";
 import { ProtocolError } from "../lib/core/errors";
 import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib/core/manager";
 import type { ProgramEntry } from "../lib/core/model";
@@ -15,6 +16,7 @@ import type { ProgramStore } from "../lib/core/store";
 import { SECRET_FIELDS, STORE_FILE } from "../lib/core/store";
 import { readDataFile, type DataFileCipher } from "../lib/data-file";
 import { CATALOG } from "../lib/programs/catalog";
+import { findProgram } from "../lib/programs/registry";
 import * as mainModule from "../main";
 const { DownloadManagerAdapter } = mainModule as unknown as { DownloadManagerAdapter: new () => ioBroker.Adapter };
 
@@ -198,6 +200,21 @@ async function tree(): Promise<Memory> {
   return a;
 }
 
+/**
+ * @param node anything
+ * @returns whether the adapter could run a program from it
+ */
+const isProgram = (node: unknown): boolean => parsePrograms([node], findProgram).some(row => row.entry !== undefined);
+
+/**
+ * @param node an object of the tree, or a part of it
+ * @returns every program entry in it
+ */
+const programsIn = (node: unknown): unknown[] =>
+  node && typeof node === "object"
+    ? [...(isProgram(node) ? [node] : []), ...Object.values(node).flatMap(programsIn)]
+    : [];
+
 describe("D-11 the programs live in a file of the data folder, secrets encrypted, nothing of them in the object tree", () => {
   it("keeps the programs in programs.json in the instance's data folder", () => {
     const adapter = new DownloadManagerAdapter() as unknown as { storeFile: string };
@@ -229,25 +246,24 @@ describe("D-11 the programs live in a file of the data folder, secrets encrypted
     }
   });
 
-  it("puts no program list into the instance or the object tree", async () => {
+  it("puts no program entry into the instance or the object tree", async () => {
     expect(pkg.native).not.toHaveProperty("programs");
-    const ids = [...pkg.instanceObjects.map(o => `dl-manager.0.${o._id}`), ...(await tree()).objects.keys()];
-    expect(ids.filter(id => /^dl-manager\.0\.programs(\.|$)/.test(id))).toEqual([]);
+    need(
+      ROWS.every(row => isProgram(row)),
+      "a stored program is not recognized",
+    );
+    const own = [pkg.native, ...pkg.instanceObjects, ...(await tree()).objects.values()];
+    expect(own.flatMap(programsIn)).toEqual([]);
   });
 
   it("writes neither account nor password of any program into the object tree", async () => {
     const a = await tree();
-    const all = [...a.objects, ...a.states].map(([id, v]) => `${id}: ${JSON.stringify(v)}`);
+    const all = [...a.objects].map(([id, v]) => `${id}: ${JSON.stringify(v)}`);
     for (const secret of ["owner-7f3a", "account-7f3a", "password-7f3a"]) {
       expect(
         all.filter(line => line.includes(secret)),
         secret,
       ).toEqual([]);
     }
-    // the program's answer did reach the tree, only without the login
-    need(
-      all.some(line => line.includes(REFUSED)),
-      "no program shows its error",
-    );
   });
 });

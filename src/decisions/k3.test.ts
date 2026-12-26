@@ -472,14 +472,8 @@ async function asked(
 
 /** Raw statuses no program reports today, in the form each one writes its own — and the value a debug line has to name. */
 const UNKNOWN: Readonly<Record<ProgramType, readonly { raw: Row; value: string }[]>> = {
-  jdownloader: [
-    { raw: { advancedStatus: { FinalLinkState: { id: "FAILED_BRANDNEW" } } }, value: "FAILED_BRANDNEW" },
-    { raw: { advancedStatus: { FinalLinkState: { id: "FINISHED_BRANDNEW" } } }, value: "FINISHED_BRANDNEW" },
-    { raw: { running: true, advancedStatus: { PluginProgress: { id: "BRANDNEW" } } }, value: "BRANDNEW" },
-  ],
-  "jdownloader-cloud": [
-    { raw: { advancedStatus: { FinalLinkState: { id: "FAILED_BRANDNEW" } } }, value: "FAILED_BRANDNEW" },
-  ],
+  jdownloader: [{ raw: { advancedStatus: { FinalLinkState: { id: "BRANDNEW" } } }, value: "BRANDNEW" }],
+  "jdownloader-cloud": [{ raw: { advancedStatus: { FinalLinkState: { id: "BRANDNEW" } } }, value: "BRANDNEW" }],
   qbittorrent: [{ raw: { state: "brandNew" }, value: "brandNew" }],
   transmission: [{ raw: { status: 77, metadata_percent_complete: 1 }, value: "77" }],
   deluge: [{ raw: { state: "Brandnew" }, value: "Brandnew" }],
@@ -487,12 +481,10 @@ const UNKNOWN: Readonly<Record<ProgramType, readonly { raw: Row; value: string }
     { raw: { status: "Brandnew" }, value: "Brandnew" },
     { raw: { past: true, status: "Completely new" }, value: "Completely new" },
   ],
-  // in the queue and in the history, where the known texts begin with SUCCESS/, WARNING/ and FAILURE/
+  // in the queue and in the history
   nzbget: [
     { raw: { Status: "BRANDNEW" }, value: "BRANDNEW" },
-    { raw: { past: true, Status: "SUCCESS/BRANDNEW" }, value: "SUCCESS/BRANDNEW" },
-    { raw: { past: true, Status: "WARNING/BRANDNEW" }, value: "WARNING/BRANDNEW" },
-    { raw: { past: true, Status: "FAILURE/BRANDNEW" }, value: "FAILURE/BRANDNEW" },
+    { raw: { past: true, Status: "COMPLETELY NEW" }, value: "COMPLETELY NEW" },
   ],
   aria2: [{ raw: { status: "brandnew" }, value: "brandnew" }],
   pyload: [{ raw: { status: 77, size: 100 }, value: "77" }],

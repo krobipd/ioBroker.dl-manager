@@ -6,31 +6,11 @@
 // 08:41: "dl-manager can remember this behaviour directly for further cases of this kind" · 2026-11-19 18:44: "only
 // downloaders are supported, no pseudo programs that do something. so if blackhole really only forwards to sonarr, then
 // it is sonarr and there is no blackhole for anything".
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib/core/manager";
-import type { ProgramEntry, Status } from "../lib/core/model";
-import { pickProgramForm } from "../lib/dm-forms";
-import { mapAriaStatus } from "../lib/programs/aria2/map";
-import type { ProgramType } from "../lib/programs/catalog";
-import { mapDlStatus } from "../lib/programs/deluge/map";
-import { mapDsStatus } from "../lib/programs/downloadstation/map";
-import { mapFloodStatus } from "../lib/programs/flood/map";
-import { mapFbxStatus } from "../lib/programs/freebox/map";
-import { mapHkStatus } from "../lib/programs/hadouken/map";
-import { mapJdStatus } from "../lib/programs/jdownloader/map";
-import { mapNzbStatus } from "../lib/programs/nzbget/map";
-import { mapNvStatus } from "../lib/programs/nzbvortex/map";
-import { mapPyStatus } from "../lib/programs/pyload/map";
-import { mapQbState } from "../lib/programs/qbittorrent/map";
+import { ProgramManager, type ManagerAdapter } from "../lib/core/manager";
+import { pickProgramForm, storedType } from "../lib/dm-forms";
+import { CATALOG, type ProgramType } from "../lib/programs/catalog";
 import { findProgram } from "../lib/programs/registry";
-import { mapRqStatus } from "../lib/programs/rqbit/map";
-import { mapRtStatus } from "../lib/programs/rtorrent/map";
-import { mapSabStatus } from "../lib/programs/sabnzbd/map";
-import { mapTrStatus } from "../lib/programs/transmission/map";
-import { mapTblStatus } from "../lib/programs/tribler/map";
-import { mapUtStatus } from "../lib/programs/utorrent/map";
 
 /**
  * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
@@ -49,18 +29,53 @@ vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
 }));
 
+/** The stand-in clients below, filled in once their classes exist — a mock stands above every class of the file. */
+const clients = vi.hoisted(() => new Map<string, new () => object>());
+const standIn = vi.hoisted(() => (name: string): new () => object => {
+  return class {
+    constructor() {
+      return new (clients.get(name)!)();
+    }
+  };
+});
+/** The module as it is, with the stand-in in place of its client. */
+const mocked = vi.hoisted(
+  () =>
+    (name: string, client = name) =>
+    async (original: () => Promise<unknown>): Promise<object> => ({
+      ...((await original()) as object),
+      [name]: standIn(client),
+    }),
+);
+vi.mock("../lib/programs/jdownloader/client", mocked("JdLocalTransport", "JdTransport"));
+vi.mock("../lib/programs/jdownloader/cloud", mocked("JdCloudTransport", "JdTransport"));
+vi.mock("../lib/programs/qbittorrent/client", mocked("QbClient"));
+vi.mock("../lib/programs/transmission/client", mocked("TrClient"));
+vi.mock("../lib/programs/deluge/client", mocked("DlClient"));
+vi.mock("../lib/programs/sabnzbd/client", mocked("SabClient"));
+vi.mock("../lib/programs/nzbget/client", mocked("NzbClient"));
+vi.mock("../lib/programs/aria2/client", async original => ({
+  ...(await original<object>()),
+  nodeSocket: () => ({ addEventListener: () => undefined, close: () => undefined }),
+  AriaClient: standIn("AriaClient"),
+}));
+vi.mock("../lib/programs/pyload/client", mocked("PyClient"));
+vi.mock("../lib/programs/rqbit/client", mocked("RqClient"));
+vi.mock("../lib/programs/rtorrent/client", mocked("RtClient"));
+vi.mock("../lib/programs/tribler/client", mocked("TblClient"));
+vi.mock("../lib/programs/flood/client", mocked("FloodClient"));
+vi.mock("../lib/programs/utorrent/client", mocked("UtClient"));
+vi.mock("../lib/programs/hadouken/client", mocked("HkClient"));
+vi.mock("../lib/programs/downloadstation/client", mocked("DsClient"));
+vi.mock("../lib/programs/nzbvortex/client", mocked("NvClient"));
+vi.mock("../lib/programs/freebox/client", mocked("FbxClient"));
+
 /** The object and state store of an instance, in memory — this guard's own copy (a guard imports no test code). */
 class Memory implements ManagerAdapter {
   readonly namespace = "dl-manager.0";
   readonly objects = new Map<string, ioBroker.Object>();
   readonly states = new Map<string, ioBroker.StateValue>();
-  /** Every log line, `<level>: <text>`. */
-  readonly lines: string[] = [];
-  readonly log = {
-    debug: (m: string): void => void this.lines.push(`debug: ${m}`),
-    info: (m: string): void => void this.lines.push(`info: ${m}`),
-    warn: (m: string): void => void this.lines.push(`warn: ${m}`),
-  };
+  readonly log = { debug: (): void => undefined, info: (): void => undefined, warn: (): void => undefined };
   private full(id: string): string {
     return id.startsWith(`${this.namespace}.`) ? id : `${this.namespace}.${id}`;
   }
@@ -113,37 +128,273 @@ class Memory implements ManagerAdapter {
   }
 }
 
-/** The instance's program manager on the in-memory store. */
-interface Instance {
-  a: Memory;
-  manager: ProgramManager;
-  /** The next polls, run by hand ({@link pollAgain}). */
-  planned: (() => void)[];
-  /** Every problem reported to the user, title and action. */
-  problems: string[];
+// The programs while they load: each class answers as its program's client does, with one download the program is
+// loading itself. A program without an answer here shows none, so a new one shows here first that it loads.
+
+const SIZE = 1_000_000_000;
+const RATE = 2_000_000;
+/** How much the program has loaded by now. */
+let loaded = 0;
+const answer = <T>(v: T): Promise<T> => Promise.resolve(v);
+
+/** What every stand-in has beside its program's answers. */
+class Client {
+  reset(): void {}
+  close(): void {}
 }
 
-/**
- * @param find the registry lookup
- * @param opts the settings of the instance that are not the usual ones
- * @returns the instance, nothing started yet
- */
-function instance(find: (type: string) => ProgramEntry | undefined, opts: Partial<ManagerOptions> = {}): Instance {
-  const a = new Memory();
-  const planned: (() => void)[] = [];
-  const problems: string[] = [];
-  const manager = new ProgramManager(
-    {
-      adapter: a,
-      timers: { setTimeout: (fn: () => void) => void planned.push(fn), clearTimeout: () => undefined },
-      find,
-      problems: { report: (_key, title, action) => void problems.push(`${title} ${action}`), forget: () => undefined },
-      moveDevice: () => Promise.resolve(),
-    },
-    { intervalMs: 10_000, scope: "all", limit: 0, ...opts },
-  );
-  return { a, manager, planned, problems };
+/** JDownloader, over either transport. */
+class JdTransport extends Client {
+  call(path: string): Promise<unknown> {
+    const running = { enabled: true, running: true };
+    const answers: Record<string, unknown> = {
+      "/jd/version": 50000,
+      "/toolbar/getStatus": { state: "RUNNING", speed: RATE, limit: false },
+      "/downloadcontroller/getCurrentState": "RUNNING",
+      "/downloadsV2/queryLinks": [
+        { uuid: 2, packageUUID: 1, name: "1", ...running, advancedStatus: { PluginProgress: { id: "DOWNLOAD" } } },
+      ],
+      "/downloadsV2/queryPackages": [
+        { uuid: 1, name: "1", ...running, bytesTotal: SIZE, bytesLoaded: loaded, speed: RATE },
+      ],
+    };
+    // its event channel stays silent
+    return path.startsWith("/events/") ? new Promise(() => undefined) : answer(answers[path] ?? true);
+  }
 }
+
+/** qBittorrent. */
+class QbClient extends Client {
+  needsLogin = false;
+
+  get(): Promise<{ text: string; json: () => unknown }> {
+    const torrents = { 1: { name: "1", state: "downloading", size: SIZE, completed: loaded, dlspeed: RATE } };
+    return answer({ text: "v5.3.1", json: () => ({ full_update: true, rid: 1, torrents, server_state: {} }) });
+  }
+}
+
+/** Transmission and Vuze. */
+class TrClient extends Client {
+  call(method: string): Promise<Record<string, unknown>> {
+    const bytes = { size_when_done: SIZE, left_until_done: SIZE - loaded, rate_download: RATE };
+    const progress = { percent_done: loaded / SIZE, metadata_percent_complete: 1 };
+    const torrent = { hash_string: "1", name: "1", status: 4, error: 0, error_string: "", ...bytes, ...progress };
+    const session = { version: "4.1.5 (abc)", az_version: "5.7.6.0", download_dir: "" };
+    return answer(method === "torrent_get" ? { torrents: [torrent] } : session);
+  }
+}
+
+/** Deluge. */
+class DlClient extends Client {
+  readonly version = "2.2.0";
+
+  call(method: string): Promise<unknown> {
+    const bytes = { total_wanted: SIZE, total_done: loaded, download_payload_rate: RATE };
+    const torrent = { name: "1", state: "Downloading", progress: (100 * loaded) / SIZE, message: "OK", ...bytes };
+    return answer(
+      method === "web.update_ui"
+        ? { connected: true, stats: {}, torrents: { 1: torrent } }
+        : method === "core.get_config_values"
+          ? { max_download_speed: -1, max_upload_speed: -1 }
+          : false,
+    );
+  }
+}
+
+/** SABnzbd. */
+class SabClient extends Client {
+  readonly apiKey = "key";
+
+  call({ mode }: Record<string, string>): Promise<Record<string, unknown>> {
+    const mib = (v: number): string => String(v / 1024 / 1024);
+    const slot = { nzo_id: "1", filename: "1", status: "Downloading", mb: mib(SIZE), mbleft: mib(SIZE - loaded) };
+    return answer(
+      mode === "queue"
+        ? { queue: { version: "5.2.0", paused: false, slots: [slot] } }
+        : { history: { slots: [], last_history_update: 1 } },
+    );
+  }
+}
+
+/** NZBGet. */
+class NzbClient extends Client {
+  call(method: string): Promise<unknown> {
+    const hi = { FileSizeHi: 0, RemainingSizeHi: 0, PausedSizeHi: 0 };
+    const bytes = { ...hi, FileSizeLo: SIZE, RemainingSizeLo: SIZE - loaded, PausedSizeLo: 0 };
+    const answers: Record<string, unknown> = {
+      version: "26.3",
+      status: { DownloadPaused: false, DownloadRate: RATE },
+      listgroups: [{ NZBID: 1, NZBName: "1", Status: "DOWNLOADING", ...bytes }],
+      history: [],
+    };
+    return answer(answers[method] ?? true);
+  }
+}
+
+/** pyLoad. */
+class PyClient extends Client {
+  get(fn: string): Promise<unknown> {
+    const answers: Record<string, unknown> = {
+      get_server_version: "0.5.0b3.dev102",
+      status_server: { pause: false, speed: RATE },
+      get_queue_data: [{ pid: 1, name: "1", links: [{ fid: 2, status: 12, size: SIZE, error: "" }] }],
+      status_downloads: [{ fid: 2, bleft: SIZE - loaded, speed: RATE }],
+    };
+    return answer(answers[fn] ?? 1);
+  }
+}
+
+/** aria2. */
+class AriaClient extends Client {
+  multicall(): Promise<unknown[]> {
+    const bytes = { totalLength: String(SIZE), completedLength: String(loaded), downloadSpeed: String(RATE) };
+    const active = [{ gid: "1", status: "active", bittorrent: { info: { name: "1" } }, ...bytes }];
+    return answer([{ version: "1.37.0" }, active, [], [], {}, {}]);
+  }
+}
+
+/** rqbit. */
+class RqClient extends Client {
+  get(path: string): Promise<unknown> {
+    const live = { download_speed: { mbps: RATE / 1024 / 1024 }, upload_speed: { mbps: 0 } };
+    const stats = { state: "live", finished: false, total_bytes: SIZE, progress_bytes: loaded, error: null, live };
+    return answer(
+      path === "/"
+        ? { version: "9.1.0" }
+        : path === "/stats"
+          ? live
+          : { torrents: [{ info_hash: "1", name: "1", stats }] },
+    );
+  }
+
+  getIfServed(): Promise<unknown> {
+    return answer({ download_bps: null, upload_bps: null });
+  }
+}
+
+/** rTorrent. */
+class RtClient extends Client {
+  call(method: string): Promise<unknown> {
+    return answer(method === "system.client_version" ? "0.16.31" : 0);
+  }
+
+  multicall(): Promise<unknown[]> {
+    const row = ["1", "1", 1, 1, 1, 0, 0, 0, SIZE, loaded, RATE, 0, 0, 0, 0, "", "", 0, 0, ""];
+    return answer([0, 0, 0, 0, [row]]);
+  }
+}
+
+/** Tribler. */
+class TblClient extends Client {
+  send(_method: string, path: string): Promise<unknown> {
+    const bytes = { progress: loaded / SIZE, size: SIZE, speed_down: RATE };
+    const answers: Record<string, unknown> = {
+      "/api/versioning/versions/current": { version: "8.4.3" },
+      "/api/settings": { settings: {} },
+    };
+    const downloads = [{ infohash: "1", name: "1", status: "DOWNLOADING", error: "", ...bytes }];
+    return answer(answers[path] ?? { downloads });
+  }
+}
+
+/** Flood. */
+class FloodClient extends Client {
+  version(): Promise<string | null> {
+    return answer("4.20.1");
+  }
+
+  send(_method: string, path: string): Promise<unknown> {
+    const limits = { throttleGlobalDownSpeed: -1, throttleGlobalUpSpeed: -1 };
+    const bytes = { percentComplete: (100 * loaded) / SIZE, sizeBytes: SIZE, bytesDone: loaded, downRate: RATE };
+    const torrent = { hash: "1", name: "1", status: ["downloading"], message: "OK", tags: [], ...bytes };
+    return answer(
+      path === "/client/settings"
+        ? { ...limits, networkMaxOpenFiles: -1, piecesMemoryMax: -1 }
+        : { torrents: { 1: torrent } },
+    );
+  }
+}
+
+/** @returns the row µTorrent and Hadouken list the download with */
+function webUiRow(): unknown[] {
+  const row: unknown[] = Array.from({ length: 30 }, () => 0);
+  row.splice(0, 5, "1", 129, "1", SIZE, (1000 * loaded) / SIZE);
+  row[9] = RATE;
+  row[18] = SIZE - loaded;
+  return row;
+}
+
+/** µTorrent. */
+class UtClient extends Client {
+  tryCall(): Promise<Record<string, unknown>> {
+    return answer({ version: { major_version: 3, minor_version: 5, tiny_version: 5 }, build: 46348 });
+  }
+
+  call(query: string): Promise<Record<string, unknown>> {
+    return answer(query === "list=1" ? { build: 46348, torrents: [webUiRow()] } : { settings: [] });
+  }
+}
+
+/** Hadouken. */
+class HkClient extends Client {
+  call(method: string): Promise<unknown> {
+    const answers: Record<string, unknown> = {
+      "core.getSystemInfo": { versions: { hadouken: "5.2.0" } },
+      "webui.getSettings": { settings: [] },
+      "webui.getProperties": { props: [{ auto_managed: true }] },
+    };
+    return answer(answers[method] ?? { torrents: [webUiRow()] });
+  }
+}
+
+/** Download Station. */
+class DsClient extends Client {
+  call(api: string, method: string): Promise<unknown> {
+    if (api === "SYNO.DownloadStation.Info") {
+      return answer(method === "getinfo" ? { version_string: "4.1.2-5012", is_manager: true } : { bt_max_upload: 0 });
+    }
+    const additional = { transfer: { size_downloaded: loaded, speed_download: RATE } };
+    return answer({ tasks: [{ id: "1", title: "1", type: "bt", size: SIZE, status: "downloading", additional }] });
+  }
+}
+
+/** NZBVortex. */
+class NvClient extends Client {
+  get(resource: string): Promise<Record<string, unknown>> {
+    const bytes = { totalDownloadSize: SIZE, downloadedSize: loaded, transferedSpeed: RATE };
+    const answers: Record<string, Record<string, unknown>> = {
+      "app/appversion": { appversion: "3.5.0" },
+      speedlimit: { speedlimit_enabled: false },
+    };
+    return answer(answers[resource] ?? { nzbs: [{ id: 1, uiTitle: "1", state: 1, isPaused: false, ...bytes }] });
+  }
+}
+
+/** The Freebox. */
+class FbxClient extends Client {
+  apiVersion(): Promise<Record<string, unknown>> {
+    return answer({ api_version: "16.0" });
+  }
+
+  call(_method: string, resource: string): Promise<unknown> {
+    const bytes = { size: SIZE, rx_pct: (10_000 * loaded) / SIZE, rx_bytes: loaded, rx_rate: RATE };
+    return answer(
+      resource === "downloads/config/"
+        ? { throttling: { normal: { rx_rate: 0, tx_rate: 0 } } }
+        : [{ id: 1, name: "1", type: "bt", status: "downloading", error: "none", ...bytes }],
+    );
+  }
+}
+
+for (const [name, client] of Object.entries({
+  ...{ JdTransport, QbClient, TrClient, DlClient, SabClient, NzbClient, AriaClient, PyClient, RqClient },
+  ...{ RtClient, TblClient, FloodClient, UtClient, HkClient, DsClient, NvClient, FbxClient },
+})) {
+  clients.set(name, client);
+}
+
+/** One of each kind that only hands downloads on, as a hand-edited file could name it. */
+const HANDS_ON = ["a-program-that-hands-on", "a-setting-that-hands-on"];
 
 /** Lets everything under way end. */
 const settle = async (): Promise<void> => {
@@ -152,104 +403,73 @@ const settle = async (): Promise<void> => {
   }
 };
 
-const sources = JSON.parse(readFileSync(join(process.cwd(), "device-sources.json"), "utf8")) as {
-  excluded: Record<string, string>;
-};
 /**
- * What only hands downloads on: the settings of other software release gate A15 names (Blackhole, Pneumatic), and
- * programs of their own that search for downloads and give each one to a download program.
+ * Sets a program up in the adapter's manager and asks it twice, while it goes on loading.
+ *
+ * @param type the program
+ * @returns the devices in the tree, and whether the program loads its download itself: more of it is there each time
  */
-const HANDS_ON = [
-  ...Object.keys(sources.excluded),
-  "Sonarr",
-  "Radarr",
-  "Lidarr",
-  "Readarr",
-  "Whisparr",
-  "Prowlarr",
-  "Jackett",
-  "Overseerr",
-  "Jellyseerr",
-].map(name => name.toLowerCase());
+async function run(type: string): Promise<{ devices: string[]; loads: boolean }> {
+  const a = new Memory();
+  const planned: (() => void)[] = [];
+  const manager = new ProgramManager(
+    {
+      adapter: a,
+      timers: { setTimeout: (fn: () => void) => void planned.push(fn), clearTimeout: () => undefined },
+      // the adapter's own lookup decides what is a program; how it is signed in to is not what this guard checks
+      find: t => {
+        const entry = findProgram(t);
+        return entry && { ...entry, needs: [] };
+      },
+      problems: { report: () => undefined, forget: () => undefined },
+      moveDevice: () => Promise.resolve(),
+    },
+    { intervalMs: 10_000, scope: "all", limit: 0 },
+  );
+  const there = (): number =>
+    Number([...a.states].find(([id]) => id.includes(".downloads.") && id.endsWith(".downloaded"))?.[1] ?? 0);
+  loaded = SIZE / 4;
+  await manager.start([{ id: `${type}-nas`, type, name: type, host: "nas" }]);
+  await settle();
+  const before = there();
+  loaded = SIZE / 2;
+  for (const poll of planned.splice(0)) {
+    poll();
+  }
+  await settle();
+  const devices = [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
+  return { devices, loads: before > 0 && there() > before };
+}
 
-type Mapper = (raw: string | number, debug: (msg: string) => void) => Status;
-/** Per program: its status mapping and the raw status of a download the program is loading itself. */
-const LOADING: Readonly<Record<ProgramType, readonly [Mapper, string | number]>> = {
-  jdownloader: [mapJdStatus, "PluginProgress:DOWNLOAD"],
-  "jdownloader-cloud": [mapJdStatus, "PluginProgress:DOWNLOAD"],
-  qbittorrent: [mapQbState, "downloading"],
-  transmission: [mapTrStatus, "4:0:left"],
-  deluge: [mapDlStatus, "Downloading"],
-  sabnzbd: [mapSabStatus, "q:Downloading"],
-  nzbget: [mapNzbStatus, "q:DOWNLOADING"],
-  aria2: [mapAriaStatus, "active"],
-  pyload: [mapPyStatus, 12],
-  rqbit: [mapRqStatus, "live:left"],
-  rtorrent: [mapRtStatus, "active:left"],
-  tribler: [mapTblStatus, "DOWNLOADING"],
-  flood: [mapFloodStatus, "downloading"],
-  vuze: [mapTrStatus, "4:0:left"],
-  utorrent: [mapUtStatus, "Status_Down"],
-  hadouken: [mapHkStatus, "Status_Down"],
-  downloadstation: [mapDsStatus, "downloading"],
-  nzbvortex: [mapNvStatus, "1"],
-  freebox: [mapFbxStatus, "downloading"],
-};
-
-/** @returns every program the admin offers, by its type and as the user reads it */
-function offered(): { type: string; label: string }[] {
+/** @returns every program type a choice in the admin stores */
+function offered(): string[] {
   const pick = pickProgramForm(() => undefined) as unknown as {
-    items: { type: { options: { value: string; label: unknown }[] } };
+    items: { type: { options: { value: ProgramType }[] } };
   };
-  const options = pick.items.type.options;
-  need(options.length > 0, "the admin offers no program");
-  return options.map(o => ({ type: o.value, label: JSON.stringify(o.label) }));
+  const types = pick.items.type.options.flatMap(({ value }) =>
+    (["local", "cloud"] as const).map(mode => storedType(value, { mode })),
+  );
+  return [...new Set(types)];
 }
 
 describe("D-14 only download programs, nothing that only hands downloads on", () => {
-  it("offers in the admin only programs that load downloads themselves", () => {
-    for (const { type } of offered()) {
-      const [map, raw] = (LOADING as Record<string, readonly [Mapper, string | number] | undefined>)[type] ?? [];
-      // a program that loads nothing itself has no download it is loading
-      expect(raw === undefined ? undefined : map?.(raw, () => undefined), type).toBe("downloading");
+  it("offers in the admin only programs that load downloads themselves", async () => {
+    const types = offered();
+    need(types.length > 0, "the admin offers no program");
+    for (const type of types) {
+      expect((await run(type)).loads, `${type} loads its download itself`).toBe(true);
     }
   });
 
-  it("lets nothing that only hands downloads on be chosen in the admin", () => {
-    for (const { type, label } of offered()) {
-      for (const name of HANDS_ON) {
-        expect(`${type} ${label}`.toLowerCase(), name).not.toContain(name);
+  it("gives a device only to programs that load downloads themselves", async () => {
+    let some = false;
+    for (const type of [...CATALOG.map(p => p.type), ...HANDS_ON]) {
+      const { devices, loads } = await run(type);
+      some ||= loads;
+      if (!loads) {
+        expect(devices, type).toEqual([]);
       }
     }
-  });
-
-  it("gives nothing that only hands downloads on a device", async () => {
-    // the adapter's own lookup decides which type is a program; the driver behind it is a stand-in that never answers
-    const { a, manager } = instance((type): ProgramEntry | undefined => {
-      const entry = findProgram(type);
-      return (
-        entry && {
-          ...entry,
-          needs: [],
-          create: () => ({
-            type,
-            capabilities: new Set(["globalPause"]),
-            extras: [],
-            poll: () => new Promise(() => undefined),
-            command: () => Promise.resolve(),
-            close: () => Promise.resolve(),
-          }),
-        }
-      );
-    });
-    // only a hand-edited file holds a row of these
-    const row = (type: string): Record<string, unknown> => ({ id: `${type}-nas`, type, name: type, host: "nas" });
-    await manager.start(["qbittorrent", ...HANDS_ON].map(row));
-    await settle();
-    const devices = [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
-    need(devices.length > 0, "the manager built no device");
-    for (const name of HANDS_ON) {
-      expect(devices.join(" "), name).not.toContain(name);
-    }
+    need(some, "no program loads anything");
   });
 });

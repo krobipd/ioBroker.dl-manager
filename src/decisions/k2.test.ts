@@ -486,21 +486,26 @@ async function asked(
   return { shown, log: a.lines };
 }
 
-/** What a download can be doing, and the one status it shows then — whatever the program. */
-const SITUATIONS = {
+/** What a download can be doing where the list's own word says it — and that word, whatever the program. */
+const NAMED_BY_THE_LIST = {
   "loads, bytes come in": "downloading",
-  "loads, nothing comes in": "waiting",
   "its files are checked": "checking",
   "waits for its turn": "queued",
   "the user stopped it": "paused",
-  "the program's own pause holds it": "paused",
-  "it was loading when the program's own pause came": "paused",
-  "it is unpacked, repaired or moved": "postprocessing",
+  "it is unpacked or repaired": "postprocessing",
   "it is given to others": "seeding",
   "it is finished": "completed",
   "it failed": "failed",
 } as const satisfies Record<string, Status>;
-type Situation = keyof typeof SITUATIONS;
+/** What a download can be doing besides: which word it shows is not decided here, only that it is one for all programs. */
+const THE_SAME = [
+  "loads, nothing comes in",
+  "the program's own pause holds it",
+  "it was loading when the program's own pause came",
+  "it is stopped and everything is loaded",
+  "its files are moved",
+] as const;
+type Situation = keyof typeof NAMED_BY_THE_LIST | (typeof THE_SAME)[number];
 /** The situations of a program whose own pause holds. */
 const HELD: ReadonlySet<Situation> = new Set<Situation>([
   "the program's own pause holds it",
@@ -515,8 +520,10 @@ const JD_ROWS: Record<Situation, Row | null> = {
   "the user stopped it": { enabled: false },
   "the program's own pause holds it": {},
   "it was loading when the program's own pause came": null,
-  "it is unpacked, repaired or moved": { running: true, advancedStatus: { PluginProgress: { id: "EXTRACTION" } } },
+  "it is unpacked or repaired": { running: true, advancedStatus: { PluginProgress: { id: "EXTRACTION" } } },
+  "its files are moved": null,
   "it is given to others": null,
+  "it is stopped and everything is loaded": null,
   "it is finished": { finished: true, advancedStatus: { FinalLinkState: { id: "FINISHED" } } },
   "it failed": { advancedStatus: { FinalLinkState: { id: "FAILED" } } },
 };
@@ -528,9 +535,16 @@ const TR_ROWS: Record<Situation, Row | null> = {
   "the user stopped it": { status: 0, left_until_done: 75, metadata_percent_complete: 1 },
   "the program's own pause holds it": null,
   "it was loading when the program's own pause came": null,
-  "it is unpacked, repaired or moved": null,
+  "it is unpacked or repaired": null,
+  "its files are moved": null,
   "it is given to others": { status: 6, left_until_done: 0, percent_done: 1, metadata_percent_complete: 1 },
-  "it is finished": { status: 0, left_until_done: 0, percent_done: 1, metadata_percent_complete: 1 },
+  "it is stopped and everything is loaded": {
+    status: 0,
+    left_until_done: 0,
+    percent_done: 1,
+    metadata_percent_complete: 1,
+  },
+  "it is finished": null,
   "it failed": { status: 0, error: 3, error_string: "Disk full", left_until_done: 75, metadata_percent_complete: 1 },
 };
 /** How every program reports a download in each situation — null where the program has no such download. */
@@ -545,9 +559,11 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { state: "stoppedDL" },
     "the program's own pause holds it": { state: "stalledDL" },
     "it was loading when the program's own pause came": { state: "downloading" },
-    "it is unpacked, repaired or moved": { state: "moving" },
+    "it is unpacked or repaired": null,
+    "its files are moved": { state: "moving" },
     "it is given to others": { state: "uploading" },
-    "it is finished": { state: "stoppedUP" },
+    "it is stopped and everything is loaded": { state: "stoppedUP" },
+    "it is finished": null,
     "it failed": { state: "error" },
   },
   transmission: TR_ROWS,
@@ -559,9 +575,11 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { state: "Paused", progress: 25 },
     "the program's own pause holds it": { state: "Paused", progress: 25 },
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": { state: "Moving" },
+    "it is unpacked or repaired": null,
+    "its files are moved": { state: "Moving" },
     "it is given to others": { state: "Seeding", progress: 100 },
-    "it is finished": { state: "Paused", progress: 100, total_wanted: 100, total_done: 100 },
+    "it is stopped and everything is loaded": { state: "Paused", progress: 100, total_wanted: 100, total_done: 100 },
+    "it is finished": null,
     "it failed": { state: "Error" },
   },
   sabnzbd: {
@@ -573,8 +591,10 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the program's own pause holds it": { status: "Queued" },
     // a job that waits under the user's pause is `Queued` (api.py `build_queue`)
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": { status: "Extracting", past: true, loaded: true },
+    "it is unpacked or repaired": { status: "Extracting", past: true, loaded: true },
+    "its files are moved": { status: "Moving", past: true, loaded: true },
     "it is given to others": null,
+    "it is stopped and everything is loaded": null,
     "it is finished": { status: "Completed", past: true },
     "it failed": { status: "Failed", past: true },
   },
@@ -586,8 +606,10 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { Status: "PAUSED" },
     "the program's own pause holds it": { Status: "QUEUED" },
     "it was loading when the program's own pause came": { Status: "DOWNLOADING" },
-    "it is unpacked, repaired or moved": { Status: "UNPACKING" },
+    "it is unpacked or repaired": { Status: "UNPACKING" },
+    "its files are moved": { Status: "MOVING" },
     "it is given to others": null,
+    "it is stopped and everything is loaded": null,
     "it is finished": { Status: "SUCCESS/ALL", past: true },
     "it failed": { Status: "FAILURE/PAR", past: true },
   },
@@ -599,8 +621,15 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { status: "paused", totalLength: "100", completedLength: "25" },
     "the program's own pause holds it": null,
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": null,
+    "it is unpacked or repaired": null,
+    "its files are moved": null,
     "it is given to others": { status: "active", totalLength: "100", completedLength: "100", seeder: "true" },
+    "it is stopped and everything is loaded": {
+      status: "paused",
+      totalLength: "100",
+      completedLength: "100",
+      seeder: "true",
+    },
     "it is finished": { status: "complete", totalLength: "100", completedLength: "100" },
     "it failed": { status: "error", errorMessage: "Disk full" },
   },
@@ -612,8 +641,10 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { status: 9 },
     "the program's own pause holds it": { status: 3 },
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": { status: 13 },
+    "it is unpacked or repaired": { status: 13 },
+    "its files are moved": null,
     "it is given to others": null,
+    "it is stopped and everything is loaded": null,
     "it is finished": { status: 0 },
     "it failed": { status: 8 },
   },
@@ -625,9 +656,11 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { state: "paused", finished: false },
     "the program's own pause holds it": null,
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": null,
+    "it is unpacked or repaired": null,
+    "its files are moved": null,
     "it is given to others": { state: "live", finished: true, live: { download_speed: { mbps: 0 } } },
-    "it is finished": { state: "paused", finished: true },
+    "it is stopped and everything is loaded": { state: "paused", finished: true },
+    "it is finished": null,
     "it failed": { state: "error", finished: false, error: "Disk full" },
   },
   rtorrent: {
@@ -638,9 +671,11 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { state: 0 },
     "the program's own pause holds it": null,
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": null,
+    "it is unpacked or repaired": null,
+    "its files are moved": null,
     "it is given to others": { state: 1, active: 1, complete: 1 },
-    "it is finished": { state: 0, complete: 1 },
+    "it is stopped and everything is loaded": { state: 0, complete: 1 },
+    "it is finished": null,
     "it failed": { state: 0, message: "Disk full" },
   },
   tribler: {
@@ -651,9 +686,11 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { status: "STOPPED", progress: 0.25 },
     "the program's own pause holds it": null,
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": { status: "MOVING" },
+    "it is unpacked or repaired": null,
+    "its files are moved": { status: "MOVING" },
     "it is given to others": { status: "SEEDING", progress: 1 },
-    "it is finished": { status: "STOPPED", progress: 1 },
+    "it is stopped and everything is loaded": { status: "STOPPED", progress: 1 },
+    "it is finished": null,
     "it failed": { status: "STOPPED_ON_ERROR" },
   },
   flood: {
@@ -664,9 +701,16 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { status: ["stopped"], sizeBytes: 100, bytesDone: 25 },
     "the program's own pause holds it": null,
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": null,
+    "it is unpacked or repaired": null,
+    "its files are moved": null,
     "it is given to others": { status: ["seeding", "complete"], sizeBytes: 100, bytesDone: 100, percentComplete: 100 },
-    "it is finished": { status: ["stopped", "complete"], sizeBytes: 100, bytesDone: 100, percentComplete: 100 },
+    "it is stopped and everything is loaded": {
+      status: ["stopped", "complete"],
+      sizeBytes: 100,
+      bytesDone: 100,
+      percentComplete: 100,
+    },
+    "it is finished": null,
     "it failed": { status: ["error"], message: "Disk full" },
   },
   vuze: TR_ROWS,
@@ -678,9 +722,11 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { bits: 128 },
     "the program's own pause holds it": null,
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": null,
+    "it is unpacked or repaired": null,
+    "its files are moved": null,
     "it is given to others": { bits: 129, progress: 1000 },
-    "it is finished": { bits: 128, progress: 1000 },
+    "it is stopped and everything is loaded": { bits: 128, progress: 1000 },
+    "it is finished": null,
     "it failed": { bits: 144 },
   },
   hadouken: {
@@ -691,9 +737,11 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { bits: 160 },
     "the program's own pause holds it": null,
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": null,
+    "it is unpacked or repaired": null,
+    "its files are moved": null,
     "it is given to others": { bits: 129, progress: 1000 },
-    "it is finished": { bits: 160, progress: 1000 },
+    "it is stopped and everything is loaded": { bits: 160, progress: 1000 },
+    "it is finished": null,
     "it failed": { bits: 176 },
   },
   downloadstation: {
@@ -704,8 +752,14 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { status: "paused", size: 100, additional: { transfer: { size_downloaded: 25 } } },
     "the program's own pause holds it": null,
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": { status: "extracting", size: 100 },
+    "it is unpacked or repaired": { status: "extracting", size: 100 },
+    "its files are moved": null,
     "it is given to others": { status: "seeding", size: 100 },
+    "it is stopped and everything is loaded": {
+      status: "paused",
+      size: 100,
+      additional: { transfer: { size_downloaded: 100 } },
+    },
     "it is finished": { status: "finished", size: 100 },
     "it failed": { status: "error", size: 100 },
   },
@@ -717,8 +771,10 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { state: 1, isPaused: true },
     "the program's own pause holds it": null,
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": { state: 14, isPaused: false },
+    "it is unpacked or repaired": { state: 14, isPaused: false },
+    "its files are moved": { state: 18, isPaused: false },
     "it is given to others": null,
+    "it is stopped and everything is loaded": null,
     "it is finished": { state: 20, isPaused: false },
     "it failed": { state: 22, isPaused: false },
   },
@@ -730,8 +786,10 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "the user stopped it": { status: "stopped", size: 100, rx_pct: 2500 },
     "the program's own pause holds it": null,
     "it was loading when the program's own pause came": null,
-    "it is unpacked, repaired or moved": { status: "extracting", size: 100 },
+    "it is unpacked or repaired": { status: "extracting", size: 100 },
+    "its files are moved": null,
     "it is given to others": { status: "seeding", size: 100, rx_pct: 10_000 },
+    "it is stopped and everything is loaded": { status: "stopped", size: 100, rx_pct: 10_000 },
     "it is finished": { status: "done", size: 100, rx_pct: 10_000 },
     "it failed": { status: "error", size: 100, error: "disk_full" },
   },
@@ -1057,15 +1115,28 @@ describe("K2 one status list for all programs", () => {
     }
   });
 
-  for (const situation of Object.keys(SITUATIONS) as Situation[]) {
-    it(`shows ${SITUATIONS[situation]} at every program for a download when ${situation}`, async () => {
+  for (const [situation, status] of Object.entries(NAMED_BY_THE_LIST) as [Situation, Status][]) {
+    it(`shows ${status} at every program for a download when ${situation}`, async () => {
       for (const type of TYPES) {
         const raw = RAW[type][situation];
         if (raw === null) {
           continue;
         }
-        const { shown } = await asked(type, [raw], HELD.has(situation));
-        expect(shown[0].status, type).toBe(SITUATIONS[situation]);
+        const { shown } = await asked(type, [raw]);
+        expect(shown[0].status, type).toBe(status);
+      }
+    });
+  }
+
+  for (const situation of THE_SAME) {
+    it(`shows the same status at every program for a download when ${situation}`, async () => {
+      const types = TYPES.filter(type => RAW[type][situation] !== null);
+      need(types.length > 1, `fewer than two programs know a download when ${situation}`);
+      const statuses = new Map<ProgramType, ioBroker.StateValue | undefined>();
+      for (const type of types) {
+        const { shown } = await asked(type, [RAW[type][situation] ?? {}], HELD.has(situation));
+        statuses.set(type, shown[0].status);
+        expect(shown[0].status, `${type}, as at ${types[0]}`).toBe(statuses.get(types[0]));
       }
     });
   }
