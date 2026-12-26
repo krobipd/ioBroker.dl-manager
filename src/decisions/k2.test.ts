@@ -2,9 +2,10 @@
 // shows the same status whatever the program: queued, downloading, waiting, paused, checking, postprocessing, seeding,
 // completed, failed; a Blockly script works the same for every program.
 import { describe, expect, it, vi } from "vitest";
-import { STATUSES, type Status } from "../lib/core/model";
-import { ProgramTree, type TreeAdapter } from "../lib/core/tree";
-import { CATALOG, type ProgramType } from "../lib/programs/catalog";
+import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib/core/manager";
+import { STATUSES, type ProgramEntry, type Status } from "../lib/core/model";
+import { findProgram } from "../lib/programs/registry";
+import { type ProgramType } from "../lib/programs/catalog";
 import * as aria2 from "../lib/programs/aria2/map";
 import * as deluge from "../lib/programs/deluge/map";
 import * as downloadstation from "../lib/programs/downloadstation/map";
@@ -39,6 +40,703 @@ function need(ok: unknown, what: string): asserts ok {
 vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
 }));
+
+type Row = Record<string, unknown>;
+/** What the program behind the clients below answers. */
+const program = vi.hoisted(() => ({
+  /** Its downloads, one row each, in its own words — SABnzbd and NZBGet list the ones with `past` in their history. */
+  rows: [] as Record<string, unknown>[],
+  /** Its own pause of the whole program holds. */
+  held: false,
+}));
+
+// Each program's client is replaced by one that answers as the program's API does — the driver is the real one.
+const jd = vi.hoisted(
+  () =>
+    class {
+      call(path: string): Promise<unknown> {
+        const state = program.held ? "STOPPED_STATE" : "RUNNING";
+        const own = { enabled: true, bytesTotal: 100, bytesLoaded: 25, speed: 10 };
+        switch (path) {
+          case "/jd/version":
+            return Promise.resolve(50000);
+          case "/toolbar/getStatus":
+            return Promise.resolve({ state, speed: 0, limit: false });
+          case "/downloadcontroller/getCurrentState":
+            return Promise.resolve(state);
+          case "/downloadsV2/queryLinks":
+            return Promise.resolve(program.rows.map(r => ({ ...own, ...r, packageUUID: r.uuid })));
+          case "/downloadsV2/queryPackages":
+            return Promise.resolve(program.rows.map(r => ({ ...own, ...r })));
+        }
+        // its event channel stays silent
+        return path.startsWith("/events/") ? new Promise(() => undefined) : Promise.resolve(true);
+      }
+      close(): void {}
+    },
+);
+vi.mock("../lib/programs/jdownloader/client", async original => ({
+  ...(await original<object>()),
+  JdLocalTransport: jd,
+}));
+vi.mock("../lib/programs/jdownloader/cloud", async original => ({
+  ...(await original<object>()),
+  JdCloudTransport: jd,
+}));
+vi.mock("../lib/programs/qbittorrent/client", () => ({
+  QbClient: class {
+    needsLogin = false;
+    get(path: string): Promise<{ text: string; json: () => unknown }> {
+      const torrents = Object.fromEntries(program.rows.map(r => [r.name, r]));
+      const all = { full_update: true, rid: 1, torrents, server_state: { session_state: program.held } };
+      return Promise.resolve(
+        path === "app/version" ? { text: "v5.3.1", json: () => ({}) } : { text: "", json: () => all },
+      );
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/transmission/client", () => ({
+  TrClient: class {
+    call(method: string): Promise<Record<string, unknown>> {
+      const session = { version: "4.1.5 (abc)", az_version: "5.7.6.0", download_dir: "" };
+      return Promise.resolve(
+        method === "torrent_get" ? { torrents: program.rows } : method === "session_get" ? session : {},
+      );
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/deluge/client", () => ({
+  DlClient: class {
+    readonly version = "2.2.0";
+    call(method: string): Promise<unknown> {
+      const torrents = Object.fromEntries(program.rows.map(r => [r.name, r]));
+      return Promise.resolve(
+        method === "web.update_ui"
+          ? { connected: true, stats: {}, torrents }
+          : method === "core.is_session_paused"
+            ? program.held
+            : {},
+      );
+    }
+    reset(): void {}
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/sabnzbd/client", () => ({
+  SabClient: class {
+    readonly apiKey = "key";
+    call({ mode }: Record<string, string>): Promise<Record<string, unknown>> {
+      const slots = program.rows.filter(r => (r.past === true) === (mode === "history"));
+      return Promise.resolve(
+        mode === "queue"
+          ? { queue: { version: "5.2.0", paused: program.held, slots } }
+          : mode === "history"
+            ? { history: { slots, last_history_update: 1 } }
+            : { status: true },
+      );
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/nzbget/client", () => ({
+  NzbClient: class {
+    call(method: string): Promise<unknown> {
+      const answers: Record<string, unknown> = {
+        version: "26.3",
+        status: { DownloadPaused: program.held, DownloadRate: 0 },
+        listgroups: program.rows.filter(r => r.past !== true),
+        history: program.rows.filter(r => r.past === true),
+      };
+      return Promise.resolve(answers[method] ?? true);
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/pyload/client", () => ({
+  PyClient: class {
+    get(fn: string): Promise<unknown> {
+      const answers: Record<string, unknown> = {
+        get_server_version: "0.5.0b3.dev102",
+        status_server: { pause: program.held, speed: 0 },
+        get_queue_data: program.rows.map(r => ({ pid: r.fid, name: r.name, links: [r] })),
+        status_downloads: [],
+      };
+      return Promise.resolve(answers[fn] ?? 0);
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/aria2/client", () => ({
+  nodeSocket: () => ({ addEventListener: () => undefined, close: () => undefined }),
+  AriaClient: class {
+    multicall(): Promise<unknown[]> {
+      const waits = (r: Record<string, unknown>): boolean => r.status === "waiting" || r.status === "paused";
+      const ended = (r: Record<string, unknown>): boolean => r.status === "complete" || r.status === "error";
+      const active = program.rows.filter(r => !waits(r) && !ended(r));
+      const lists = [active, program.rows.filter(waits), program.rows.filter(ended)];
+      return Promise.resolve([{ version: "1.37.0" }, ...lists, {}, {}]);
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/rqbit/client", () => ({
+  RqClient: class {
+    get(path: string): Promise<unknown> {
+      const rates = { download_speed: { mbps: 0 }, upload_speed: { mbps: 0 } };
+      const torrents = program.rows.map(({ info_hash, name, ...stats }) => ({ info_hash, name, stats }));
+      return Promise.resolve(path === "/" ? { version: "9.1.0" } : path === "/stats" ? rates : { torrents });
+    }
+    getIfServed(): Promise<unknown> {
+      return Promise.resolve(undefined);
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/rtorrent/client", () => ({
+  RtClient: class {
+    call(method: string): Promise<unknown> {
+      return Promise.resolve(method === "system.client_version" ? "0.16.31" : 0);
+    }
+    multicall(): Promise<unknown[]> {
+      // the driver's columns: hash, name, state, is_open, is_active, complete, hashing, is_hash_checking, size, done,
+      // down, up, uploaded, ratio, …, message
+      const rows = program.rows.map(r => [
+        ...[r.hash, r.name, r.state ?? 0, r.open ?? 1, r.active ?? 0, r.complete ?? 0, r.hashing ?? 0, r.checks ?? 0],
+        ...[100, 25, r.down ?? 0, 0, 0, 0, 0, r.message ?? "", "", 0, 0, ""],
+      ]);
+      return Promise.resolve([0, 0, 0, 0, rows]);
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/tribler/client", () => ({
+  TblClient: class {
+    send(_method: string, path: string): Promise<unknown> {
+      return Promise.resolve(
+        path === "/api/versioning/versions/current"
+          ? { version: "8.4.3" }
+          : path === "/api/settings"
+            ? { settings: {} }
+            : { downloads: program.rows },
+      );
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/flood/client", () => ({
+  FloodClient: class {
+    version(): Promise<string | null> {
+      return Promise.resolve("4.20.1");
+    }
+    send(_method: string, path: string): Promise<unknown> {
+      const torrents = Object.fromEntries(program.rows.map(r => [r.hash, r]));
+      const limits = { throttleGlobalDownSpeed: -1, throttleGlobalUpSpeed: -1 };
+      const settings = { ...limits, networkMaxOpenFiles: -1, piecesMemoryMax: -1 };
+      return Promise.resolve(path === "/client/settings" ? settings : { torrents });
+    }
+    close(): void {}
+  },
+}));
+/** The columns µTorrent and Hadouken list a torrent with: hash, status bits, name, size, progress, …, download rate. */
+const columns = vi.hoisted(() => (r: Record<string, unknown>) => [
+  r.hash,
+  r.bits,
+  r.name,
+  100,
+  r.progress ?? 250,
+  0,
+  0,
+  0,
+  0,
+  r.down ?? 0,
+  0,
+  "",
+]);
+vi.mock("../lib/programs/utorrent/client", () => ({
+  UtClient: class {
+    tryCall(): Promise<Record<string, unknown>> {
+      return Promise.resolve({ version: { major_version: 3, minor_version: 5, tiny_version: 5 }, build: 46348 });
+    }
+    call(query: string): Promise<Record<string, unknown>> {
+      return Promise.resolve(
+        query === "list=1" ? { build: 46348, torrents: program.rows.map(columns) } : { settings: [] },
+      );
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/hadouken/client", () => ({
+  HkClient: class {
+    call(method: string): Promise<unknown> {
+      const answers: Record<string, unknown> = {
+        "core.getSystemInfo": { versions: { hadouken: "5.2.0" } },
+        "webui.getSettings": { settings: [] },
+        "webui.getProperties": { props: [{ auto_managed: true }] },
+        "webui.list": { torrents: program.rows.map(columns) },
+      };
+      return Promise.resolve(answers[method] ?? null);
+    }
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/downloadstation/client", async original => ({
+  ...(await original<object>()),
+  DsClient: class {
+    call(api: string, method: string): Promise<unknown> {
+      return Promise.resolve(
+        api !== "SYNO.DownloadStation.Info"
+          ? { tasks: program.rows }
+          : method === "getinfo"
+            ? { version_string: "4.1.2-5012", is_manager: true }
+            : { bt_max_upload: 0 },
+      );
+    }
+    reset(): void {}
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/nzbvortex/client", () => ({
+  NvClient: class {
+    get(resource: string): Promise<Record<string, unknown>> {
+      const answers: Record<string, Record<string, unknown>> = {
+        "app/appversion": { appversion: "3.5.0" },
+        speedlimit: { speedlimit_enabled: false },
+        nzb: { nzbs: program.rows },
+      };
+      return Promise.resolve(answers[resource] ?? { result: "ok" });
+    }
+    reset(): void {}
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/freebox/client", () => ({
+  FbxClient: class {
+    apiVersion(): Promise<Record<string, unknown>> {
+      return Promise.resolve({ api_version: "16.0" });
+    }
+    call(_method: string, resource: string): Promise<unknown> {
+      const config = { throttling: { normal: { rx_rate: 0, tx_rate: 0 } } };
+      return Promise.resolve(resource === "downloads/config/" ? config : program.rows);
+    }
+    reset(): void {}
+    close(): void {}
+  },
+}));
+
+/** What stands in every row of a program beside its status: how it names the download. */
+const NAMED: Readonly<Record<ProgramType, (n: number) => Row>> = {
+  jdownloader: n => ({ uuid: n, name: String(n) }),
+  "jdownloader-cloud": n => ({ uuid: n, name: String(n) }),
+  qbittorrent: n => ({ name: String(n) }),
+  transmission: n => ({ hash_string: String(n), name: String(n) }),
+  deluge: n => ({ name: String(n) }),
+  sabnzbd: n => ({ nzo_id: String(n), filename: String(n), name: String(n) }),
+  nzbget: n => ({ NZBID: n, NZBName: String(n), Name: String(n), Kind: "NZB" }),
+  aria2: n => ({ gid: String(n), bittorrent: { info: { name: String(n) } } }),
+  pyload: n => ({ fid: n, name: String(n) }),
+  rqbit: n => ({ info_hash: String(n), name: String(n) }),
+  rtorrent: n => ({ hash: String(n), name: String(n) }),
+  tribler: n => ({ infohash: String(n), name: String(n) }),
+  flood: n => ({ hash: String(n), name: String(n), tags: [] }),
+  vuze: n => ({ hash_string: String(n), name: String(n) }),
+  utorrent: n => ({ hash: String(n), name: String(n) }),
+  hadouken: n => ({ hash: String(n), name: String(n) }),
+  downloadstation: n => ({ id: String(n), title: String(n), type: "bt" }),
+  nzbvortex: n => ({ id: n, uiTitle: String(n) }),
+  freebox: n => ({ id: n, name: String(n), type: "bt" }),
+};
+
+/** The object and state store of an instance, in memory — this guard's own copy (a guard imports no test code). */
+class Memory implements ManagerAdapter {
+  readonly namespace = "dl-manager.0";
+  readonly objects = new Map<string, ioBroker.Object>();
+  readonly states = new Map<string, ioBroker.StateValue>();
+  /** Every log line, `<level>: <text>`. */
+  readonly lines: string[] = [];
+  readonly log = {
+    debug: (m: string): void => void this.lines.push(`debug: ${m}`),
+    info: (m: string): void => void this.lines.push(`info: ${m}`),
+    warn: (m: string): void => void this.lines.push(`warn: ${m}`),
+  };
+  private full(id: string): string {
+    return id.startsWith(`${this.namespace}.`) ? id : `${this.namespace}.${id}`;
+  }
+  extendObject(id: string, obj: ioBroker.PartialObject): Promise<void> {
+    const old = (this.objects.get(this.full(id)) ?? {}) as Record<string, unknown>;
+    const patch = structuredClone(obj) as Record<string, unknown>;
+    this.objects.set(this.full(id), {
+      ...old,
+      ...patch,
+      common: { ...(old.common as object), ...(patch.common as object) },
+      native: { ...(old.native as object), ...(patch.native as object) },
+    } as unknown as ioBroker.Object);
+    return Promise.resolve();
+  }
+  removeObject(id: string): Promise<void> {
+    const full = this.full(id);
+    for (const key of [...this.objects.keys()].filter(k => k === full || k.startsWith(`${full}.`))) {
+      this.objects.delete(key);
+      this.states.delete(key);
+    }
+    return Promise.resolve();
+  }
+  knownObject(id: string): unknown {
+    return this.objects.get(this.full(id));
+  }
+  getForeignObjects(pattern: string, type: ioBroker.ObjectType): Promise<Record<string, ioBroker.Object>> {
+    const start = pattern.replace(/\*$/, "");
+    return Promise.resolve(
+      structuredClone(
+        Object.fromEntries([...this.objects].filter(([id, o]) => id.startsWith(start) && o.type === type)),
+      ),
+    );
+  }
+  knownValue(id: string): ioBroker.StateValue | undefined {
+    return this.states.get(this.full(id));
+  }
+  setState(id: string, state: ioBroker.SettableState): Promise<void> {
+    this.states.set(this.full(id), state.val ?? null);
+    return Promise.resolve();
+  }
+  setStateChanged(id: string, state: ioBroker.SettableState): Promise<void> {
+    return this.setState(id, state);
+  }
+  getForeignObjectAsync(id: string): Promise<ioBroker.Object | null> {
+    return Promise.resolve(structuredClone(this.objects.get(id) ?? null));
+  }
+  setForeignObject(id: string, obj: ioBroker.SettableObject): Promise<void> {
+    this.objects.set(id, structuredClone(obj) as ioBroker.Object);
+    return Promise.resolve();
+  }
+}
+
+/** The instance's program manager on the in-memory store. */
+interface Instance {
+  a: Memory;
+  manager: ProgramManager;
+  /** The next polls, run by hand ({@link pollAgain}). */
+  planned: (() => void)[];
+  /** Every problem reported to the user, title and action. */
+  problems: string[];
+}
+
+/**
+ * @param find the registry lookup
+ * @param opts the settings of the instance that are not the usual ones
+ * @returns the instance, nothing started yet
+ */
+function instance(find: (type: string) => ProgramEntry | undefined, opts: Partial<ManagerOptions> = {}): Instance {
+  const a = new Memory();
+  const planned: (() => void)[] = [];
+  const problems: string[] = [];
+  const manager = new ProgramManager(
+    {
+      adapter: a,
+      timers: { setTimeout: (fn: () => void) => void planned.push(fn), clearTimeout: () => undefined },
+      find,
+      problems: { report: (_key, title, action) => void problems.push(`${title} ${action}`), forget: () => undefined },
+      moveDevice: () => Promise.resolve(),
+    },
+    { intervalMs: 10_000, scope: "all", limit: 0, ...opts },
+  );
+  return { a, manager, planned, problems };
+}
+
+/** Lets everything under way end. */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 25; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+};
+
+/** One download as the object tree shows it. */
+interface Shown {
+  status: ioBroker.StateValue | undefined;
+  error: ioBroker.StateValue;
+}
+
+/**
+ * Asks a program once, through its own driver.
+ *
+ * @param type the program
+ * @param rows the raw status of each download, in the program's own words
+ * @param held whether the program's own pause holds
+ * @returns each download as the object tree shows it, in the order of `rows`, and the adapter's log
+ */
+async function asked(
+  type: ProgramType,
+  rows: readonly Row[],
+  held = false,
+): Promise<{ shown: Shown[]; log: string[] }> {
+  program.rows = rows.map((r, i) => ({ ...NAMED[type](i + 1), ...r }));
+  program.held = held;
+  const { a, manager } = instance(findProgram);
+  const account = { username: "me@example.com", device: "Cellar", deviceId: "aaaa1111" };
+  await manager.start([{ id: "p", type, name: "P", host: "192.0.2.1", password: "pw", apiKey: "key", ...account }]);
+  await settle();
+  need(a.states.get("dl-manager.0.p.online") === true, `${type} did not answer: ${a.lines.join(" | ")}`);
+  const shown = rows.map((_r, i) => {
+    const at = [...a.objects].find(([, o]) => o.type === "channel" && o.common.name === String(i + 1))?.[0];
+    need(at, `${type} shows no download ${i + 1}`);
+    // a program that tells no error text has no datapoint for one
+    return { status: a.states.get(`${at}.status`), error: a.states.get(`${at}.error`) ?? "" };
+  });
+  return { shown, log: a.lines };
+}
+
+/** What a download can be doing, and the one status it shows then — whatever the program. */
+const SITUATIONS = {
+  "loads, bytes come in": "downloading",
+  "loads, nothing comes in": "waiting",
+  "its files are checked": "checking",
+  "waits for its turn": "queued",
+  "the user stopped it": "paused",
+  "the program's own pause holds it": "paused",
+  "it was loading when the program's own pause came": "paused",
+  "it is unpacked, repaired or moved": "postprocessing",
+  "it is given to others": "seeding",
+  "it is finished": "completed",
+  "it failed": "failed",
+} as const satisfies Record<string, Status>;
+type Situation = keyof typeof SITUATIONS;
+/** The situations of a program whose own pause holds. */
+const HELD: ReadonlySet<Situation> = new Set<Situation>([
+  "the program's own pause holds it",
+  "it was loading when the program's own pause came",
+]);
+
+const JD_ROWS: Record<Situation, Row | null> = {
+  "loads, bytes come in": { running: true, advancedStatus: { PluginProgress: { id: "DOWNLOAD" } } },
+  "loads, nothing comes in": { running: true, advancedStatus: { PluginProgress: { id: "WAIT" } } },
+  "its files are checked": { running: true, advancedStatus: { PluginProgress: { id: "HASH" } } },
+  "waits for its turn": {},
+  "the user stopped it": { enabled: false },
+  "the program's own pause holds it": {},
+  "it was loading when the program's own pause came": null,
+  "it is unpacked, repaired or moved": { running: true, advancedStatus: { PluginProgress: { id: "EXTRACTION" } } },
+  "it is given to others": null,
+  "it is finished": { finished: true, advancedStatus: { FinalLinkState: { id: "FINISHED" } } },
+  "it failed": { advancedStatus: { FinalLinkState: { id: "FAILED" } } },
+};
+const TR_ROWS: Record<Situation, Row | null> = {
+  "loads, bytes come in": { status: 4, rate_download: 10, left_until_done: 75, metadata_percent_complete: 1 },
+  "loads, nothing comes in": { status: 4, rate_download: 0, left_until_done: 75, metadata_percent_complete: 1 },
+  "its files are checked": { status: 2, left_until_done: 75, metadata_percent_complete: 1 },
+  "waits for its turn": { status: 3, left_until_done: 75, metadata_percent_complete: 1 },
+  "the user stopped it": { status: 0, left_until_done: 75, metadata_percent_complete: 1 },
+  "the program's own pause holds it": null,
+  "it was loading when the program's own pause came": null,
+  "it is unpacked, repaired or moved": null,
+  "it is given to others": { status: 6, left_until_done: 0, percent_done: 1, metadata_percent_complete: 1 },
+  "it is finished": { status: 0, left_until_done: 0, percent_done: 1, metadata_percent_complete: 1 },
+  "it failed": { status: 0, error: 3, error_string: "Disk full", left_until_done: 75, metadata_percent_complete: 1 },
+};
+/** How every program reports a download in each situation — null where the program has no such download. */
+const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>> = {
+  jdownloader: JD_ROWS,
+  "jdownloader-cloud": JD_ROWS,
+  qbittorrent: {
+    "loads, bytes come in": { state: "downloading" },
+    "loads, nothing comes in": { state: "stalledDL" },
+    "its files are checked": { state: "checkingDL" },
+    "waits for its turn": { state: "queuedDL" },
+    "the user stopped it": { state: "stoppedDL" },
+    "the program's own pause holds it": { state: "stalledDL" },
+    "it was loading when the program's own pause came": { state: "downloading" },
+    "it is unpacked, repaired or moved": { state: "moving" },
+    "it is given to others": { state: "uploading" },
+    "it is finished": { state: "stoppedUP" },
+    "it failed": { state: "error" },
+  },
+  transmission: TR_ROWS,
+  deluge: {
+    "loads, bytes come in": { state: "Downloading", total_wanted: 100, total_done: 25, download_payload_rate: 10 },
+    "loads, nothing comes in": { state: "Downloading", total_wanted: 100, total_done: 25, download_payload_rate: 0 },
+    "its files are checked": { state: "Checking" },
+    "waits for its turn": { state: "Queued" },
+    "the user stopped it": { state: "Paused", progress: 25 },
+    "the program's own pause holds it": { state: "Paused", progress: 25 },
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": { state: "Moving" },
+    "it is given to others": { state: "Seeding", progress: 100 },
+    "it is finished": { state: "Paused", progress: 100, total_wanted: 100, total_done: 100 },
+    "it failed": { state: "Error" },
+  },
+  sabnzbd: {
+    "loads, bytes come in": { status: "Downloading" },
+    "loads, nothing comes in": { status: "Propagating" },
+    "its files are checked": { status: "Checking" },
+    "waits for its turn": { status: "Queued" },
+    "the user stopped it": { status: "Paused" },
+    "the program's own pause holds it": { status: "Queued" },
+    // a job that waits under the user's pause is `Queued` (api.py `build_queue`)
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": { status: "Extracting", past: true, loaded: true },
+    "it is given to others": null,
+    "it is finished": { status: "Completed", past: true },
+    "it failed": { status: "Failed", past: true },
+  },
+  nzbget: {
+    "loads, bytes come in": { Status: "DOWNLOADING" },
+    "loads, nothing comes in": null,
+    "its files are checked": null,
+    "waits for its turn": { Status: "QUEUED" },
+    "the user stopped it": { Status: "PAUSED" },
+    "the program's own pause holds it": { Status: "QUEUED" },
+    "it was loading when the program's own pause came": { Status: "DOWNLOADING" },
+    "it is unpacked, repaired or moved": { Status: "UNPACKING" },
+    "it is given to others": null,
+    "it is finished": { Status: "SUCCESS/ALL", past: true },
+    "it failed": { Status: "FAILURE/PAR", past: true },
+  },
+  aria2: {
+    "loads, bytes come in": { status: "active", totalLength: "100", completedLength: "25", downloadSpeed: "10" },
+    "loads, nothing comes in": { status: "active", totalLength: "100", completedLength: "25", downloadSpeed: "0" },
+    "its files are checked": { status: "active", totalLength: "100", verifiedLength: "1024" },
+    "waits for its turn": { status: "waiting", totalLength: "100", completedLength: "25" },
+    "the user stopped it": { status: "paused", totalLength: "100", completedLength: "25" },
+    "the program's own pause holds it": null,
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": null,
+    "it is given to others": { status: "active", totalLength: "100", completedLength: "100", seeder: "true" },
+    "it is finished": { status: "complete", totalLength: "100", completedLength: "100" },
+    "it failed": { status: "error", errorMessage: "Disk full" },
+  },
+  pyload: {
+    "loads, bytes come in": { status: 12 },
+    "loads, nothing comes in": { status: 5 },
+    "its files are checked": null,
+    "waits for its turn": { status: 3 },
+    "the user stopped it": { status: 9 },
+    "the program's own pause holds it": { status: 3 },
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": { status: 13 },
+    "it is given to others": null,
+    "it is finished": { status: 0 },
+    "it failed": { status: 8 },
+  },
+  rqbit: {
+    "loads, bytes come in": { state: "live", finished: false, live: { download_speed: { mbps: 1 } } },
+    "loads, nothing comes in": { state: "live", finished: false, live: { download_speed: { mbps: 0 } } },
+    "its files are checked": { state: "initializing", finished: false },
+    "waits for its turn": null,
+    "the user stopped it": { state: "paused", finished: false },
+    "the program's own pause holds it": null,
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": null,
+    "it is given to others": { state: "live", finished: true, live: { download_speed: { mbps: 0 } } },
+    "it is finished": { state: "paused", finished: true },
+    "it failed": { state: "error", finished: false, error: "Disk full" },
+  },
+  rtorrent: {
+    "loads, bytes come in": { state: 1, active: 1, down: 10 },
+    "loads, nothing comes in": { state: 1, active: 1, down: 0 },
+    "its files are checked": { state: 1, active: 0, checks: 1 },
+    "waits for its turn": null,
+    "the user stopped it": { state: 0 },
+    "the program's own pause holds it": null,
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": null,
+    "it is given to others": { state: 1, active: 1, complete: 1 },
+    "it is finished": { state: 0, complete: 1 },
+    "it failed": { state: 0, message: "Disk full" },
+  },
+  tribler: {
+    "loads, bytes come in": { status: "DOWNLOADING", progress: 0.25, speed_down: 10 },
+    "loads, nothing comes in": { status: "DOWNLOADING", progress: 0.25, speed_down: 0 },
+    "its files are checked": { status: "HASHCHECKING" },
+    "waits for its turn": { status: "QUEUED", progress: 0.25 },
+    "the user stopped it": { status: "STOPPED", progress: 0.25 },
+    "the program's own pause holds it": null,
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": { status: "MOVING" },
+    "it is given to others": { status: "SEEDING", progress: 1 },
+    "it is finished": { status: "STOPPED", progress: 1 },
+    "it failed": { status: "STOPPED_ON_ERROR" },
+  },
+  flood: {
+    "loads, bytes come in": { status: ["downloading"], sizeBytes: 100, bytesDone: 25, downRate: 10 },
+    "loads, nothing comes in": { status: ["downloading", "inactive"], sizeBytes: 100, bytesDone: 25, downRate: 0 },
+    "its files are checked": { status: ["checking"] },
+    "waits for its turn": null,
+    "the user stopped it": { status: ["stopped"], sizeBytes: 100, bytesDone: 25 },
+    "the program's own pause holds it": null,
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": null,
+    "it is given to others": { status: ["seeding", "complete"], sizeBytes: 100, bytesDone: 100, percentComplete: 100 },
+    "it is finished": { status: ["stopped", "complete"], sizeBytes: 100, bytesDone: 100, percentComplete: 100 },
+    "it failed": { status: ["error"], message: "Disk full" },
+  },
+  vuze: TR_ROWS,
+  utorrent: {
+    "loads, bytes come in": { bits: 129, down: 10 },
+    "loads, nothing comes in": { bits: 129, down: 0 },
+    "its files are checked": { bits: 130 },
+    "waits for its turn": { bits: 192 },
+    "the user stopped it": { bits: 128 },
+    "the program's own pause holds it": null,
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": null,
+    "it is given to others": { bits: 129, progress: 1000 },
+    "it is finished": { bits: 128, progress: 1000 },
+    "it failed": { bits: 144 },
+  },
+  hadouken: {
+    "loads, bytes come in": { bits: 129, down: 10 },
+    "loads, nothing comes in": { bits: 129, down: 0 },
+    "its files are checked": { bits: 131 },
+    "waits for its turn": { bits: 192 },
+    "the user stopped it": { bits: 160 },
+    "the program's own pause holds it": null,
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": null,
+    "it is given to others": { bits: 129, progress: 1000 },
+    "it is finished": { bits: 160, progress: 1000 },
+    "it failed": { bits: 176 },
+  },
+  downloadstation: {
+    "loads, bytes come in": { status: "downloading", size: 100, additional: { transfer: { speed_download: 10 } } },
+    "loads, nothing comes in": { status: "downloading", size: 100, additional: { transfer: { speed_download: 0 } } },
+    "its files are checked": { status: "hash_checking", size: 100 },
+    "waits for its turn": { status: "waiting", size: 100 },
+    "the user stopped it": { status: "paused", size: 100, additional: { transfer: { size_downloaded: 25 } } },
+    "the program's own pause holds it": null,
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": { status: "extracting", size: 100 },
+    "it is given to others": { status: "seeding", size: 100 },
+    "it is finished": { status: "finished", size: 100 },
+    "it failed": { status: "error", size: 100 },
+  },
+  nzbvortex: {
+    "loads, bytes come in": { state: 1, isPaused: false },
+    "loads, nothing comes in": { state: 5, isPaused: false },
+    "its files are checked": null,
+    "waits for its turn": { state: 0, isPaused: false },
+    "the user stopped it": { state: 1, isPaused: true },
+    "the program's own pause holds it": null,
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": { state: 14, isPaused: false },
+    "it is given to others": null,
+    "it is finished": { state: 20, isPaused: false },
+    "it failed": { state: 22, isPaused: false },
+  },
+  freebox: {
+    "loads, bytes come in": { status: "downloading", size: 100, rx_pct: 2500, rx_rate: 10 },
+    "loads, nothing comes in": { status: "downloading", size: 100, rx_pct: 2500, rx_rate: 0 },
+    "its files are checked": { status: "checking", size: 100 },
+    "waits for its turn": { status: "queued", size: 100 },
+    "the user stopped it": { status: "stopped", size: 100, rx_pct: 2500 },
+    "the program's own pause holds it": null,
+    "it was loading when the program's own pause came": null,
+    "it is unpacked, repaired or moved": { status: "extracting", size: 100 },
+    "it is given to others": { status: "seeding", size: 100, rx_pct: 10_000 },
+    "it is finished": { status: "done", size: 100, rx_pct: 10_000 },
+    "it failed": { status: "error", size: 100, error: "disk_full" },
+  },
+};
+const TYPES = Object.keys(RAW) as ProgramType[];
 
 type Mapper = (raw: string | number, debug: (msg: string) => void) => Status;
 
@@ -331,7 +1029,6 @@ const PROGRAMS: Record<ProgramType, { raws: readonly (string | number)[]; map: M
   nzbvortex: { raws: RAWS.nzbvortex, map: nzbvortex.mapNvStatus },
   freebox: { raws: RAWS.freebox, map: freebox.mapFbxStatus },
 };
-const quiet = (): void => undefined;
 
 describe("K2 one status list for all programs", () => {
   it("is the one list of nine statuses", () => {
@@ -351,60 +1048,25 @@ describe("K2 one status list for all programs", () => {
   });
 
   it("maps every raw status of every program onto that list", () => {
-    for (const { type } of CATALOG) {
+    for (const type of TYPES) {
       const { raws, map } = PROGRAMS[type];
       need(raws.length > 0, `no raw status of ${type}`);
       for (const raw of raws) {
-        expect(STATUSES, `${type} ${raw}`).toContain(map(raw, quiet));
+        expect(STATUSES, `${type} ${raw}`).toContain(map(raw, () => undefined));
       }
     }
   });
 
-  it("writes only statuses of the list into a download", () => {
-    const raws = RAWS.qbittorrent.map(String);
-    const m = new qbittorrent.MaindataState();
-    m.apply({
-      full_update: true,
-      torrents: Object.fromEntries(raws.map(raw => [`h-${raw}`, { name: raw, state: raw }])),
+  for (const situation of Object.keys(SITUATIONS) as Situation[]) {
+    it(`shows ${SITUATIONS[situation]} at every program for a download when ${situation}`, async () => {
+      for (const type of TYPES) {
+        const raw = RAW[type][situation];
+        if (raw === null) {
+          continue;
+        }
+        const { shown } = await asked(type, [raw], HELD.has(situation));
+        expect(shown[0].status, type).toBe(SITUATIONS[situation]);
+      }
     });
-    const items = qbittorrent.toSnapshot("v5.0.0", m, false, quiet).items;
-    expect(items).toHaveLength(raws.length);
-    for (const i of items) {
-      expect(STATUSES, i.name).toContain(i.status);
-    }
-  });
-
-  it("offers exactly that list on the status datapoint of every download", async () => {
-    const objects = new Map<string, ioBroker.PartialObject>();
-    const a: TreeAdapter = {
-      namespace: "dl-manager.0",
-      log: { debug: quiet, info: quiet, warn: quiet },
-      extendObject: (id, obj) => Promise.resolve(void objects.set(id, obj)),
-      removeObject: () => Promise.resolve(),
-      knownObject: () => undefined,
-      getForeignObjects: () => Promise.resolve({}),
-      knownValue: () => undefined,
-      setState: () => Promise.resolve(),
-      setStateChanged: () => Promise.resolve(),
-    };
-    const tree = new ProgramTree(
-      a,
-      "p",
-      "P",
-      { type: "qbittorrent", capabilities: new Set(), extras: [] },
-      {
-        scope: "all",
-        limit: 0,
-      },
-    );
-    await tree.sync({
-      status: { version: "1", paused: false, downloadBps: 0 },
-      items: [
-        { key: "k", name: "k", status: "queued", sizeBytes: 1, doneBytes: 0, speedBps: 0, etaSeconds: null, error: "" },
-      ],
-      complete: true,
-    });
-    const status = [...objects].find(([id]) => id.endsWith(".status"))?.[1];
-    expect(Object.keys((status?.common as { states?: object } | undefined)?.states ?? {})).toEqual([...STATUSES]);
-  });
+  }
 });

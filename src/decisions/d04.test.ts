@@ -21,16 +21,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
-import { RefusedError } from "../lib/core/errors";
-import { ProgramManager, type ManagerAdapter } from "../lib/core/manager";
-import {
-  STATUSES,
-  type DownloadItem,
-  type DriverDeps,
-  type ProgramConfig,
-  type ProgramDriver,
-  type ProgramEntry,
-} from "../lib/core/model";
+import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib/core/manager";
+import { STATUSES, type DownloadItem, type ProgramDriver, type ProgramEntry, type Status } from "../lib/core/model";
 import {
   dialogType,
   emptyForm,
@@ -42,6 +34,7 @@ import {
   type DialogType,
   type FormContext,
 } from "../lib/dm-forms";
+import { removeObject, type RemovalAdapter } from "../lib/object-removal";
 import { CATALOG, type ProgramInfo, type ProgramType } from "../lib/programs/catalog";
 import { findProgram } from "../lib/programs/registry";
 
@@ -233,25 +226,108 @@ vi.mock("../lib/programs/jdownloader/cloud", async importOriginal => ({
   },
 }));
 
-const CFG: ProgramConfig = {
-  type: "",
-  name: "guard",
-  host: "192.0.2.1",
-  port: 0,
-  https: false,
-  path: "",
-  username: "user@example.com",
-  password: "pw",
-  apiKey: "key",
-  device: "dev",
-  deviceId: "dev1",
+/** The object and state store of an instance, in memory — this guard's own copy (a guard imports no test code). */
+class Memory implements ManagerAdapter {
+  readonly namespace = "dl-manager.0";
+  readonly objects = new Map<string, ioBroker.Object>();
+  readonly states = new Map<string, ioBroker.StateValue>();
+  /** Every log line, `<level>: <text>`. */
+  readonly lines: string[] = [];
+  readonly log = {
+    debug: (m: string): void => void this.lines.push(`debug: ${m}`),
+    info: (m: string): void => void this.lines.push(`info: ${m}`),
+    warn: (m: string): void => void this.lines.push(`warn: ${m}`),
+  };
+  private full(id: string): string {
+    return id.startsWith(`${this.namespace}.`) ? id : `${this.namespace}.${id}`;
+  }
+  extendObject(id: string, obj: ioBroker.PartialObject): Promise<void> {
+    const old = (this.objects.get(this.full(id)) ?? {}) as Record<string, unknown>;
+    const patch = structuredClone(obj) as Record<string, unknown>;
+    this.objects.set(this.full(id), {
+      ...old,
+      ...patch,
+      common: { ...(old.common as object), ...(patch.common as object) },
+      native: { ...(old.native as object), ...(patch.native as object) },
+    } as unknown as ioBroker.Object);
+    return Promise.resolve();
+  }
+  removeObject(id: string): Promise<void> {
+    const full = this.full(id);
+    for (const key of [...this.objects.keys()].filter(k => k === full || k.startsWith(`${full}.`))) {
+      this.objects.delete(key);
+      this.states.delete(key);
+    }
+    return Promise.resolve();
+  }
+  knownObject(id: string): unknown {
+    return this.objects.get(this.full(id));
+  }
+  getForeignObjects(pattern: string, type: ioBroker.ObjectType): Promise<Record<string, ioBroker.Object>> {
+    const start = pattern.replace(/\*$/, "");
+    return Promise.resolve(
+      structuredClone(
+        Object.fromEntries([...this.objects].filter(([id, o]) => id.startsWith(start) && o.type === type)),
+      ),
+    );
+  }
+  knownValue(id: string): ioBroker.StateValue | undefined {
+    return this.states.get(this.full(id));
+  }
+  setState(id: string, state: ioBroker.SettableState): Promise<void> {
+    this.states.set(this.full(id), state.val ?? null);
+    return Promise.resolve();
+  }
+  setStateChanged(id: string, state: ioBroker.SettableState): Promise<void> {
+    return this.setState(id, state);
+  }
+  getForeignObjectAsync(id: string): Promise<ioBroker.Object | null> {
+    return Promise.resolve(structuredClone(this.objects.get(id) ?? null));
+  }
+  setForeignObject(id: string, obj: ioBroker.SettableObject): Promise<void> {
+    this.objects.set(id, structuredClone(obj) as ioBroker.Object);
+    return Promise.resolve();
+  }
+}
+
+/** The instance's program manager on the in-memory store. */
+interface Instance {
+  a: Memory;
+  manager: ProgramManager;
+  /** The next polls, run by hand ({@link pollAgain}). */
+  planned: (() => void)[];
+  /** Every problem reported to the user, title and action. */
+  problems: string[];
+}
+
+/**
+ * @param find the registry lookup
+ * @param opts the settings of the instance that are not the usual ones
+ * @returns the instance, nothing started yet
+ */
+function instance(find: (type: string) => ProgramEntry | undefined, opts: Partial<ManagerOptions> = {}): Instance {
+  const a = new Memory();
+  const planned: (() => void)[] = [];
+  const problems: string[] = [];
+  const manager = new ProgramManager(
+    {
+      adapter: a,
+      timers: { setTimeout: (fn: () => void) => void planned.push(fn), clearTimeout: () => undefined },
+      find,
+      problems: { report: (_key, title, action) => void problems.push(`${title} ${action}`), forget: () => undefined },
+      moveDevice: () => Promise.resolve(),
+    },
+    { intervalMs: 10_000, scope: "all", limit: 0, ...opts },
+  );
+  return { a, manager, planned, problems };
+}
+
+/** Lets everything under way end. */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 25; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
 };
-const DEPS: DriverDeps = {
-  setTimeout: () => undefined,
-  clearTimeout: () => undefined,
-  log: { debug: () => undefined, info: () => undefined, warn: () => undefined },
-};
-const KEY = "42";
 
 const json = (file: string): Record<string, unknown> =>
   JSON.parse(readFileSync(join(process.cwd(), file), "utf8")) as Record<string, unknown>;
@@ -275,17 +351,52 @@ const [GENERAL, generalField] = Object.entries(settingsPage).find(([, f]) => ger
 /** Where a download stands when it is removed: still loading (removing aborts it), finished, or failed. */
 type State = "loading" | "finished" | "failed";
 const STATES: readonly State[] = ["loading", "finished", "failed"];
+/** What the switch says: the files stay, or they go too. */
+type Files = "keep" | "delete";
+const FILES: readonly Files[] = ["keep", "delete"];
 
 /** One request to the program. */
 interface Sent {
   method: string;
   params: unknown;
 }
-/**
- * Per state: what the removal asks the program with the switch off (`keep`) and on (`delete`). A removal the program
- * cannot carry out stands not in the table — what a program cannot reach is a matter of core decision D-13.
- */
+/** Per state: what the removal asks the program with the switch off (`keep`) and on (`delete`). */
 type Row = Record<State, { keep?: readonly Sent[]; delete?: readonly Sent[] }>;
+
+/**
+ * What a program cannot reach when it removes a download, and why, as its own source or measurement shows it. Core
+ * decision D-13 takes the remove datapoint away there: {@link removalOf} names no request for it, and this guard checks
+ * that nothing is offered. Everything not named here has to work.
+ */
+const CANNOT: Partial<Record<ProgramType, Partial<Record<State, Partial<Record<Files, string>>>>>> = {
+  sabnzbd: {
+    finished: { delete: "del_files deletes a failed job's folder only (api.py _api_history_delete, database.py)" },
+  },
+  nzbget: {
+    finished: { delete: "HistoryDelete keeps the folder of a successful job (HistoryCoordinator.cpp HistoryDelete)" },
+    failed: { keep: "HistoryDelete deletes the folder of a failed job (HistoryCoordinator.cpp HistoryDelete)" },
+  },
+  aria2: {
+    loading: { delete: "no method of its RPC deletes a file (RpcMethodFactory.cc)" },
+    finished: { delete: "no method of its RPC deletes a file (RpcMethodFactory.cc)" },
+    failed: { delete: "no method of its RPC deletes a file (RpcMethodFactory.cc)" },
+  },
+  pyload: {
+    loading: { delete: "delete_packages removes the list entry only (file_manager.py remove_package)" },
+    finished: { delete: "delete_packages removes the list entry only (file_manager.py remove_package)" },
+    failed: { delete: "delete_packages removes the list entry only (file_manager.py remove_package)" },
+  },
+  rtorrent: {
+    loading: { delete: "d.erase leaves the files, no other command deletes them (command_download.cc)" },
+    finished: { delete: "d.erase leaves the files, no other command deletes them (command_download.cc)" },
+    failed: { delete: "d.erase leaves the files, no other command deletes them (command_download.cc)" },
+  },
+  downloadstation: {
+    loading: { keep: "delete discards what an unfinished task loaded, also with force_complete (measured on DSM)" },
+    finished: { delete: "delete always keeps the files of a finished task (measured on DSM)" },
+    failed: { keep: "delete discards what an unfinished task loaded, also with force_complete (measured on DSM)" },
+  },
+};
 
 const ask = (method: string, params?: unknown): readonly Sent[] => [{ method, params }];
 const anyState = (keep: readonly Sent[], del?: readonly Sent[]): Row => ({
@@ -372,7 +483,6 @@ function removalOf(key: string): Record<ProgramType, Row> {
     freebox: anyState(ask(`DELETE downloads/${key}`), ask(`DELETE downloads/${key}/erase`)),
   };
 }
-const REMOVAL = removalOf(KEY);
 
 /**
  * Puts the downloads where the driver looks for them — the program's last answer, as the driver keeps it.
@@ -423,102 +533,6 @@ function place(driver: ProgramDriver, type: ProgramType, state: State, keys: rea
 }
 
 /**
- * @param type a program type
- * @param state where the download stands
- * @param deleteFiles the switch
- * @returns what removing the download asks the program, or that its driver refuses it
- */
-async function removeVia(type: ProgramType, state: State, deleteFiles: boolean): Promise<readonly Sent[] | "refused"> {
-  sent.length = 0;
-  const driver = findProgram(type)!.create({ ...CFG, type }, DEPS);
-  place(driver, type, state, [KEY]);
-  try {
-    await driver.command({ kind: "remove", key: KEY, deleteFiles });
-  } catch (err: unknown) {
-    if (!(err instanceof RefusedError)) {
-      throw err;
-    }
-    return "refused";
-  }
-  return sent.map(({ method, params }) => ({ method, params }));
-}
-
-/** The object and state store of an instance, in memory — this guard's own copy (a guard imports no test code). */
-class Memory implements ManagerAdapter {
-  readonly namespace = "dl-manager.0";
-  readonly objects = new Map<string, ioBroker.Object>();
-  readonly states = new Map<string, ioBroker.StateValue>();
-  /** Every object removal asked, with all below it. */
-  readonly removed: string[] = [];
-  readonly log = { debug: () => undefined, info: () => undefined, warn: () => undefined };
-  private full(id: string): string {
-    return id.startsWith(`${this.namespace}.`) ? id : `${this.namespace}.${id}`;
-  }
-  extendObject(id: string, obj: ioBroker.PartialObject): Promise<void> {
-    const old = (this.objects.get(this.full(id)) ?? {}) as Record<string, unknown>;
-    const patch = structuredClone(obj) as Record<string, unknown>;
-    this.objects.set(this.full(id), {
-      ...old,
-      ...patch,
-      common: { ...(old.common as object), ...(patch.common as object) },
-      native: { ...(old.native as object), ...(patch.native as object) },
-    } as unknown as ioBroker.Object);
-    return Promise.resolve();
-  }
-  removeObject(id: string): Promise<void> {
-    const full = this.full(id);
-    this.removed.push(full);
-    for (const key of [...this.objects.keys()]) {
-      if (key === full || key.startsWith(`${full}.`)) {
-        this.objects.delete(key);
-      }
-    }
-    return Promise.resolve();
-  }
-  knownObject(id: string): unknown {
-    return this.objects.get(this.full(id));
-  }
-  getForeignObjects(): Promise<Record<string, ioBroker.Object>> {
-    return Promise.resolve({});
-  }
-  knownValue(id: string): ioBroker.StateValue | undefined {
-    return this.states.get(this.full(id));
-  }
-  setState(id: string, state: ioBroker.SettableState): Promise<void> {
-    this.states.set(this.full(id), state.val ?? null);
-    return Promise.resolve();
-  }
-  setStateChanged(id: string, state: ioBroker.SettableState): Promise<void> {
-    return this.setState(id, state);
-  }
-  getForeignObjectAsync(id: string): Promise<ioBroker.Object | null> {
-    return Promise.resolve(structuredClone(this.objects.get(id) ?? null));
-  }
-  setForeignObject(id: string, obj: ioBroker.SettableObject): Promise<void> {
-    this.objects.set(id, obj as ioBroker.Object);
-    return Promise.resolve();
-  }
-}
-
-const flush = async (): Promise<void> => {
-  for (let i = 0; i < 5; i++) {
-    await new Promise(resolve => setImmediate(resolve));
-  }
-};
-
-/** One download in every status of the common list. */
-const ITEMS: readonly DownloadItem[] = STATUSES.map((status, i) => ({
-  key: String(100 + i),
-  name: `download ${status}`,
-  status,
-  sizeBytes: 100,
-  doneBytes: status === "completed" || status === "seeding" ? 100 : 50,
-  speedBps: 0,
-  etaSeconds: null,
-  error: "",
-}));
-
-/**
  * @param info a program of the catalog
  * @returns its dialog, and the dialog data that stores a row of exactly this type
  */
@@ -557,99 +571,49 @@ function storedCard(info: ProgramInfo, choice: boolean | undefined): Record<stri
   return formToRow(dialog, formFromData(answer, emptyForm(dialog)), `${info.type}-nas`);
 }
 
-/** A program whose card asks — and whose removal, with and without its files, does not depend on where the download stands. */
-const CHOOSES = CATALOG.find(
-  p =>
-    cardSwitch(p) !== undefined &&
-    REMOVAL[p.type].loading.keep !== undefined &&
-    REMOVAL[p.type].loading.delete !== undefined &&
-    STATES.every(s => isDeepStrictEqual(REMOVAL[p.type][s], REMOVAL[p.type].loading)),
-)!;
+/** The two downloads every program lists. */
+const KEYS = ["42", "43"];
 
-/**
- * Starts the adapter's manager with one program — its real driver, which keeps listing every download of
- * {@link ITEMS} — and presses the remove datapoint of every download in the object tree.
- *
- * @param general the settings page's switch (undefined: the instance has no such setting yet)
- * @param row the stored program row
- * @returns per download what its program was sent, and the instance's objects
- */
-async function removeEvery(
-  general: boolean | undefined,
-  row: Record<string, unknown>,
-): Promise<{ asked: Record<string, readonly Sent[]>; a: Memory }> {
-  const [remover] = await removersIn(CHOOSES, "loading", false);
-  // every download has a datapoint of its own to remove it
-  expect(remover, CHOOSES.type).toBeDefined();
-  const a = new Memory();
-  // the adapter's own lookup and driver; only the program's list is a stand-in, so nothing is asked to list it
-  const find = (type: string): ProgramEntry | undefined => {
-    const entry = findProgram(type);
-    return (
-      entry && {
-        ...entry,
-        needs: [],
-        create: (cfg, deps): ProgramDriver => {
-          const real = entry.create(cfg, deps);
-          return {
-            type,
-            capabilities: real.capabilities,
-            extras: [],
-            removable: (key, deleteFiles) => real.removable?.(key, deleteFiles) ?? true,
-            poll: () =>
-              Promise.resolve({
-                status: { version: "1", paused: false, downloadBps: 0 },
-                items: [...ITEMS],
-                complete: true,
-              }),
-            command: cmd => real.command(cmd),
-            close: () => Promise.resolve(),
-          };
-        },
-      }
-    );
-  };
-  const manager = new ProgramManager(
-    {
-      adapter: a,
-      timers: { setTimeout: () => undefined, clearTimeout: () => undefined },
-      find,
-      problems: { report: () => undefined, forget: () => undefined },
-      moveDevice: () => Promise.resolve(),
-    },
-    { intervalMs: 10_000, scope: "all", limit: 100, ...(general === undefined ? {} : { deleteFiles: general }) },
-  );
-  await manager.start([row]);
-  await flush();
-  const buttons = [...a.objects.keys()].filter(id => id.endsWith(`.${remover}`));
-  // every download has its own
-  expect(buttons).toHaveLength(ITEMS.length);
-  const asked: Record<string, readonly Sent[]> = {};
-  for (const id of buttons) {
-    sent.length = 0;
-    await manager.onUserWrite(id.slice(`${a.namespace}.`.length), true);
-    await flush();
-    // the download's channel names the program's key of it
-    const key = String(a.objects.get(id.slice(0, id.lastIndexOf(".")))?.native?.key);
-    asked[key] = sent.map(({ method, params }) => ({ method, params }));
-  }
-  return { asked, a };
+/** A download in the program's list. */
+type Listed = Pick<DownloadItem, "key" | "status">;
+/** The download's status in the common list, per state. */
+const STATUS_OF: Readonly<Record<State, Status>> = { loading: "downloading", finished: "completed", failed: "failed" };
+
+/** What the instance's settings and the program's card say — left out: nothing was ever set. */
+interface Choice {
+  general?: boolean;
+  card?: boolean;
 }
 
-/** The download's status in the common list, per state. */
-const STATUS_OF = { loading: "downloading", finished: "completed", failed: "failed" } as const;
+/** One press of a switch or button in the object tree. */
+interface Press {
+  /** The datapoint. */
+  id: string;
+  /** What the program was sent. */
+  asked: Sent[];
+  /** Whether the program was told to remove a download. */
+  removes: boolean;
+}
 
 /**
- * Starts the adapter's manager with one program — its real driver, the download placed where it stands — and presses
- * every switch and button of the download.
+ * Starts the adapter's manager with one program — its real driver, whose program keeps listing the downloads — and
+ * presses every writable datapoint of the program.
  *
  * @param info a program of the catalog
- * @param state where the download stands
- * @param general the settings page's switch
- * @returns the download's datapoints whose press takes it out of the program's list as the switch says
+ * @param state where the downloads stand
+ * @param choice the settings page's switch and the card's own
+ * @param listed the downloads
+ * @param row the stored program row
+ * @returns what each press did, and the instance's objects
  */
-async function removersIn(info: ProgramInfo, state: State, general: boolean): Promise<string[]> {
-  const a = new Memory();
+async function pressAll(
+  info: ProgramInfo,
+  state: State,
+  choice: Choice,
+  listed: readonly Listed[] = KEYS.map(key => ({ key, status: STATUS_OF[state] })),
+  row: Record<string, unknown> = storedCard(info, choice.card),
+): Promise<{ presses: Press[]; a: Memory }> {
+  let removes = false;
   // the adapter's own lookup and driver; only the program's list is a stand-in, so nothing is asked to list it
   const find = (type: string): ProgramEntry | undefined => {
     const entry = findProgram(type);
@@ -659,186 +623,233 @@ async function removersIn(info: ProgramInfo, state: State, general: boolean): Pr
         needs: [],
         create: (cfg, deps): ProgramDriver => {
           const real = entry.create(cfg, deps);
-          place(real, info.type, state, [KEY]);
+          place(
+            real,
+            info.type,
+            state,
+            listed.map(l => l.key),
+          );
           return {
             type,
             capabilities: real.capabilities,
-            extras: [],
+            extras: real.extras,
             removable: (key, deleteFiles) => real.removable?.(key, deleteFiles) ?? true,
             poll: () =>
               Promise.resolve({
                 status: { version: "1", paused: false, downloadBps: 0 },
-                items: [
-                  {
-                    key: KEY,
-                    name: "download",
-                    status: STATUS_OF[state],
-                    sizeBytes: 100,
-                    doneBytes: state === "finished" ? 100 : 50,
-                    speedBps: 0,
-                    etaSeconds: null,
-                    error: "",
-                  },
-                ],
+                items: listed.map(l => ({
+                  ...l,
+                  name: `download ${l.key}`,
+                  sizeBytes: 100,
+                  doneBytes: 50,
+                  speedBps: 0,
+                  etaSeconds: null,
+                  error: "",
+                })),
                 complete: true,
               }),
-            command: cmd => real.command(cmd),
+            command: cmd => {
+              removes ||= cmd.kind === "remove";
+              return real.command(cmd);
+            },
             close: () => Promise.resolve(),
           };
         },
       }
     );
   };
-  const manager = new ProgramManager(
-    {
-      adapter: a,
-      timers: { setTimeout: () => undefined, clearTimeout: () => undefined },
-      find,
-      problems: { report: () => undefined, forget: () => undefined },
-      moveDevice: () => Promise.resolve(),
-    },
-    { intervalMs: 10_000, scope: "all", limit: 100, deleteFiles: general },
-  );
-  await manager.start([storedCard(info, undefined)]);
-  await flush();
-  const ids: string[] = [];
+  const { a, manager } = instance(find, choice.general === undefined ? {} : { deleteFiles: choice.general });
+  await manager.start([row]);
+  await settle();
+  need([...a.objects.values()].filter(o => o.type === "channel").length >= listed.length, `${info.type} lists nothing`);
+  const presses: Press[] = [];
   for (const [id, o] of [...a.objects]) {
-    const common = o.common as ioBroker.StateCommon;
-    if (o.type !== "state" || !id.includes(".downloads.") || !common.write || common.type !== "boolean") {
+    if (o.type !== "state" || !o.common.write) {
       continue;
     }
     sent.length = 0;
+    removes = false;
     await manager.onUserWrite(id.slice(`${a.namespace}.`.length), true);
-    await flush();
-    const asked = sent.map(({ method, params }) => ({ method, params }));
-    if (isDeepStrictEqual(asked, REMOVAL[info.type][state][general ? "delete" : "keep"])) {
-      ids.push(id.slice(id.lastIndexOf(".") + 1));
-    }
+    presses.push({ id, asked: sent.map(({ method, params }) => ({ method, params })), removes });
   }
-  return ids;
+  return { presses, a };
 }
 
 /**
- * @param type a program type
- * @param files keep or delete
- * @returns per download of {@link ITEMS} what its program is to be sent
+ * Presses everything a program offers and holds it against {@link removalOf} — or, where {@link CANNOT} names a reason
+ * (core decision D-13), checks that no removal is offered.
+ *
+ * @param info a program of the catalog
+ * @param state where the downloads stand
+ * @param choice the settings page's switch and the card's own
+ * @param files what the two switches come to
  */
-const expected = (type: ProgramType, files: "keep" | "delete"): Record<string, readonly Sent[]> =>
-  Object.fromEntries(ITEMS.map(i => [i.key, removalOf(i.key)[type].loading[files] ?? []]));
+async function expectRemoval(info: ProgramInfo, state: State, choice: Choice, files: Files): Promise<void> {
+  const { presses } = await pressAll(info, state, choice);
+  const where = `${info.type} ${state}, switch ${JSON.stringify(choice)}`;
+  if (CANNOT[info.type]?.[state]?.[files] !== undefined) {
+    expect(
+      presses.filter(p => p.removes).map(p => p.id),
+      `${where} — not offered (D-13)`,
+    ).toEqual([]);
+    return;
+  }
+  for (const key of KEYS) {
+    const wanted = removalOf(key)[info.type][state][files];
+    need(wanted, `${where}: neither a request nor a reason is named`);
+    // a datapoint of its own: pressed, it takes this download out of the list and no other one
+    const own = presses.filter(p => isDeepStrictEqual(p.asked, wanted)).map(p => p.id);
+    expect(own, `${where}, download ${key}`).not.toEqual([]);
+  }
+}
 
-/**
- * @param general the settings page's switch
- * @param row the stored program row
- * @returns per download what its program was sent
- */
-const filesGo = async (general: boolean | undefined, row: Record<string, unknown>): Promise<Record<string, unknown>> =>
-  (await removeEvery(general, row)).asked;
+/** The programs that can delete the files of a download somewhere — each one's card asks the question. */
+const DELETES = CATALOG.filter(p => STATES.some(s => CANNOT[p.type]?.[s]?.delete === undefined));
+
+/** One download in every status of the common list. */
+const EVERY_STATUS: readonly Listed[] = STATUSES.map((status, i) => ({ key: String(100 + i), status }));
+
+/** A program whose removal does not depend on where the download stands. */
+const SAME_EVERYWHERE = CATALOG.filter(p => {
+  const row = removalOf(KEYS[0])[p.type];
+  return CANNOT[p.type] === undefined && STATES.every(s => isDeepStrictEqual(row[s], row.loading));
+});
 
 describe("D-04 removing a download, with its files where the switch says so", () => {
-  it("gives every download a remove datapoint of its own, at every program, wherever removing reaches this result", async () => {
+  it("gives every download a datapoint of its own to remove it, which takes it out of the program's list", async () => {
     for (const info of CATALOG) {
       for (const state of STATES) {
-        for (const general of [false, true].filter(
-          g => REMOVAL[info.type][state][g ? "delete" : "keep"] !== undefined,
-        )) {
-          expect(
-            await removersIn(info, state, general),
-            `${info.type} ${state}, switch ${String(general)}`,
-          ).toHaveLength(1);
-        }
+        await expectRemoval(info, state, { general: false }, "keep");
       }
     }
   });
 
-  it("takes the download out of the program's list — with the switch off the program keeps its files", async () => {
+  it("deletes with the switch on what the program loaded: the finished files, or what was loaded until then", async () => {
     for (const info of CATALOG) {
-      for (const state of STATES.filter(s => REMOVAL[info.type][s].keep !== undefined)) {
-        expect(await removeVia(info.type, state, false), `${info.type} ${state}`).toEqual(
-          REMOVAL[info.type][state].keep,
-        );
+      for (const state of STATES) {
+        await expectRemoval(info, state, { general: true }, "delete");
       }
     }
   });
 
-  it("lets a switch in the admin decide whether the files go too", async () => {
-    expect(GENERAL).toBeDefined();
-    expect(await filesGo(true, storedCard(CHOOSES, false))).toEqual(expected(CHOOSES.type, "delete"));
-    expect(await filesGo(false, storedCard(CHOOSES, false))).toEqual(expected(CHOOSES.type, "keep"));
-  });
-
-  it("asks the question in general and on a program's own card", async () => {
-    expect(GENERAL).toBeDefined();
-    expect(CHOOSES, "a program's card").toBeDefined();
-    // the card's own answer decides for its program
-    expect(await filesGo(false, storedCard(CHOOSES, true))).toEqual(expected(CHOOSES.type, "delete"));
-  });
-
-  it("locks every card while the switch is on in general, and leaves the choice to each card while it is off", async () => {
+  it("asks the question with a switch in the admin, in general and on the card of every program that can delete", () => {
+    expect(generalField?.type).toBe("checkbox");
     for (const info of CATALOG) {
-      const on = cardSwitch(info, { takenKeys: [], deleteFilesAll: true });
-      const off = cardSwitch(info, { takenKeys: [], deleteFilesAll: false });
-      if (on) {
-        expect(on[1].disabled, info.type).toBe(true);
-      }
-      if (off) {
-        expect(off[1].disabled === true, info.type).toBe(false);
-      }
+      expect(cardSwitch(info)?.[1].type, info.type).toBe(DELETES.includes(info) ? "checkbox" : undefined);
     }
-    // on in general overrules the card; off in general, the card decides
-    expect(await filesGo(true, storedCard(CHOOSES, false))).toEqual(expected(CHOOSES.type, "delete"));
-    expect(await filesGo(false, storedCard(CHOOSES, true))).toEqual(expected(CHOOSES.type, "delete"));
-    expect(await filesGo(false, storedCard(CHOOSES, false))).toEqual(expected(CHOOSES.type, "keep"));
   });
 
-  it("deletes what the program loaded: a finished download's files, what an aborted or failed one loaded so far", async () => {
-    for (const info of CATALOG) {
-      for (const state of STATES.filter(s => REMOVAL[info.type][s].delete !== undefined)) {
-        expect(await removeVia(info.type, state, true), `${info.type} ${state}`).toEqual(
-          REMOVAL[info.type][state].delete,
-        );
+  it("lets the switch in general overrule every card while it is on", async () => {
+    for (const info of DELETES) {
+      const on = cardSwitch(info, { takenKeys: [], deleteFilesAll: true })?.[1];
+      // no program can choose
+      expect(on?.disabled, info.type).toBe(true);
+      for (const state of STATES) {
+        await expectRemoval(info, state, { general: true, card: false }, "delete");
       }
     }
   });
 
-  it("leaves the datapoints to the other switch — the files switch changes no object", async () => {
-    const row = storedCard(CHOOSES, false);
-    const on = await removeEvery(true, row);
-    const off = await removeEvery(false, row);
-    expect(on.asked).toEqual(expected(CHOOSES.type, "delete"));
-    expect(off.asked).toEqual(expected(CHOOSES.type, "keep"));
-    expect(on.a.removed).toEqual(off.a.removed);
-    expect([...on.a.objects.keys()].sort()).toEqual([...off.a.objects.keys()].sort());
+  it("lets every program choose while the switch is off in general", async () => {
+    for (const info of DELETES) {
+      const off = cardSwitch(info, { takenKeys: [], deleteFilesAll: false })?.[1];
+      need(off, `the card of ${info.type} asks nothing`);
+      expect(off.disabled === true, info.type).toBe(false);
+      for (const state of STATES) {
+        await expectRemoval(info, state, { general: false, card: true }, "delete");
+        await expectRemoval(info, state, { general: false, card: false }, "keep");
+      }
+    }
   });
 
-  it("stands off after the update and on a new installation, in general and on every card", async () => {
-    expect(native[GENERAL!]).toBe(false);
-    expect(generalField?.default).toBe(false);
-    for (const info of CATALOG) {
+  it("changes no datapoint with the switch", async () => {
+    need(SAME_EVERYWHERE.length > 0, "no program removes alike in every state");
+    for (const info of SAME_EVERYWHERE) {
+      const on = await pressAll(info, "loading", { general: true });
+      const off = await pressAll(info, "loading", { general: false });
+      expect([...on.a.objects.keys()], info.type).toEqual([...off.a.objects.keys()]);
+    }
+  });
+
+  it("leaves the datapoints of a removed download to the other switch alone", async () => {
+    const id = "dl-manager.0.p.downloads.k.status";
+    /**
+     * @param config the instance's settings
+     * @returns whether a datapoint of the download that a recorder uses is still there after its removal
+     */
+    const stays = async (config: Record<string, boolean>): Promise<boolean> => {
+      const objects = new Map<string, unknown>([
+        ["dl-manager.0.p.downloads.k", { type: "channel", common: {} }],
+        [id, { type: "state", common: { custom: { "history.0": { enabled: true } } } }],
+      ]);
+      const adapter: RemovalAdapter = {
+        namespace: "dl-manager.0",
+        config,
+        log: { info: () => undefined, debug: () => undefined },
+        getObjectListAsync: ({ startkey, endkey }) =>
+          Promise.resolve({
+            rows: [...objects]
+              .filter(([k]) => k >= startkey && k <= endkey)
+              .map(([k, value]) => ({ id: k, value: structuredClone(value) })),
+          }),
+        getForeignObjectAsync: k => Promise.resolve(structuredClone(objects.get(k) ?? null)),
+        delObjectAsync: k => {
+          for (const own of [...objects.keys()].filter(o => o === k || o.startsWith(`${k}.`))) {
+            objects.delete(own);
+          }
+          return Promise.resolve();
+        },
+        sendToAsync: () => Promise.resolve({ success: true }),
+        setTimeout: () => undefined,
+        clearTimeout: () => undefined,
+      };
+      await removeObject(adapter, "dl-manager.0.p.downloads.k", { recursive: true });
+      return objects.has(id);
+    };
+    need(GENERAL, "the settings page asks nothing");
+    for (const files of [false, true]) {
+      expect(await stays({ [GENERAL]: files, deleteRecordedStates: false }), `files switch ${files}`).toBe(true);
+      expect(await stays({ [GENERAL]: files, deleteRecordedStates: true }), `files switch ${files}`).toBe(false);
+    }
+  });
+
+  it("stands off after the update and on a new installation, in general and at every program", async () => {
+    need(GENERAL, "the settings page asks nothing");
+    expect(native[GENERAL]).toBe(false);
+    for (const info of DELETES) {
       const field = cardSwitch(info)?.[0];
-      if (!field) {
-        continue;
-      }
-      const { dialog } = dialogOf(info);
+      need(field, `the card of ${info.type} asks nothing`);
       // a new card, and the card of a program stored before the update
       const before = { id: `${info.type}-nas`, type: info.type, name: info.label, host: "nas" };
-      expect((emptyForm(dialog) as unknown as Record<string, unknown>)[field], info.type).toBe(false);
+      expect((emptyForm(dialogOf(info).dialog) as unknown as Record<string, unknown>)[field], info.type).toBe(false);
       expect((rowToForm(before) as unknown as Record<string, unknown>)[field], info.type).toBe(false);
     }
-    const before = { id: `${CHOOSES.type}-nas`, type: CHOOSES.type, name: CHOOSES.label, host: "nas" };
-    expect(await filesGo(undefined, storedCard(CHOOSES, undefined))).toEqual(expected(CHOOSES.type, "keep"));
-    expect(await filesGo(undefined, before)).toEqual(expected(CHOOSES.type, "keep"));
+    for (const info of SAME_EVERYWHERE) {
+      const before = { ...storedCard(info, undefined) };
+      delete before.deleteFiles;
+      for (const row of [storedCard(info, undefined), before]) {
+        const { presses } = await pressAll(info, "loading", {}, undefined, row);
+        const wanted = removalOf(KEYS[0])[info.type].loading.keep;
+        expect(
+          presses.some(p => isDeepStrictEqual(p.asked, wanted)),
+          info.type,
+        ).toBe(true);
+      }
+    }
   });
 
   it("holds for every download, whatever its status", async () => {
-    need(
-      isDeepStrictEqual(
-        ITEMS.map(i => i.status),
-        [...STATUSES],
-      ),
-      "a status without a download",
-    );
-    expect(await filesGo(true, storedCard(CHOOSES, false))).toEqual(expected(CHOOSES.type, "delete"));
-    expect(await filesGo(false, storedCard(CHOOSES, true))).toEqual(expected(CHOOSES.type, "delete"));
-    expect(await filesGo(false, storedCard(CHOOSES, false))).toEqual(expected(CHOOSES.type, "keep"));
+    for (const info of SAME_EVERYWHERE) {
+      for (const files of FILES) {
+        const { presses } = await pressAll(info, "loading", { general: files === "delete" }, EVERY_STATUS);
+        for (const { key, status } of EVERY_STATUS) {
+          const wanted = removalOf(key)[info.type].loading[files];
+          expect(
+            presses.some(p => isDeepStrictEqual(p.asked, wanted)),
+            `${info.type} ${status} ${files}`,
+          ).toBe(true);
+        }
+      }
+    }
   });
 });

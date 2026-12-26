@@ -6,9 +6,21 @@
 // adapter = one instance means here that we run several downloaders in one adapter instance" — "and not build 10
 // adapters with one downloader each".
 import { describe, expect, it, vi } from "vitest";
-import { ProgramManager, type ManagerAdapter } from "../lib/core/manager";
-import type { DownloadItem, ProgramDriver, ProgramEntry, Status } from "../lib/core/model";
-import { ProgramTree } from "../lib/core/tree";
+import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib/core/manager";
+import type { DownloadItem, ProgramDriver, ProgramEntry } from "../lib/core/model";
+import { CATALOG } from "../lib/programs/catalog";
+
+/**
+ * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
+ *
+ * @param ok what has to hold for the guard to run
+ * @param what what is missing otherwise
+ */
+function need(ok: unknown, what: string): asserts ok {
+  if (!ok) {
+    throw new Error(`the guard cannot run: ${what}`);
+  }
+}
 
 // adapter-core's I18n needs a running adapter; a text is not what this guard checks.
 vi.mock("@iobroker/adapter-core", () => ({
@@ -20,7 +32,13 @@ class Memory implements ManagerAdapter {
   readonly namespace = "dl-manager.0";
   readonly objects = new Map<string, ioBroker.Object>();
   readonly states = new Map<string, ioBroker.StateValue>();
-  readonly log = { debug: () => undefined, info: () => undefined, warn: () => undefined };
+  /** Every log line, `<level>: <text>`. */
+  readonly lines: string[] = [];
+  readonly log = {
+    debug: (m: string): void => void this.lines.push(`debug: ${m}`),
+    info: (m: string): void => void this.lines.push(`info: ${m}`),
+    warn: (m: string): void => void this.lines.push(`warn: ${m}`),
+  };
   private full(id: string): string {
     return id.startsWith(`${this.namespace}.`) ? id : `${this.namespace}.${id}`;
   }
@@ -35,14 +53,24 @@ class Memory implements ManagerAdapter {
     } as unknown as ioBroker.Object);
     return Promise.resolve();
   }
-  removeObject(): Promise<void> {
+  removeObject(id: string): Promise<void> {
+    const full = this.full(id);
+    for (const key of [...this.objects.keys()].filter(k => k === full || k.startsWith(`${full}.`))) {
+      this.objects.delete(key);
+      this.states.delete(key);
+    }
     return Promise.resolve();
   }
   knownObject(id: string): unknown {
     return this.objects.get(this.full(id));
   }
-  getForeignObjects(): Promise<Record<string, ioBroker.Object>> {
-    return Promise.resolve({});
+  getForeignObjects(pattern: string, type: ioBroker.ObjectType): Promise<Record<string, ioBroker.Object>> {
+    const start = pattern.replace(/\*$/, "");
+    return Promise.resolve(
+      structuredClone(
+        Object.fromEntries([...this.objects].filter(([id, o]) => id.startsWith(start) && o.type === type)),
+      ),
+    );
   }
   knownValue(id: string): ioBroker.StateValue | undefined {
     return this.states.get(this.full(id));
@@ -58,125 +86,150 @@ class Memory implements ManagerAdapter {
     return Promise.resolve(structuredClone(this.objects.get(id) ?? null));
   }
   setForeignObject(id: string, obj: ioBroker.SettableObject): Promise<void> {
-    this.objects.set(id, obj as ioBroker.Object);
+    this.objects.set(id, structuredClone(obj) as ioBroker.Object);
     return Promise.resolve();
   }
 }
 
-const item = (key: string, status: Status): DownloadItem => ({
-  key,
-  name: `name-${key}`,
-  status,
+/** The instance's program manager on the in-memory store. */
+interface Instance {
+  a: Memory;
+  manager: ProgramManager;
+  /** The next polls, run by hand ({@link pollAgain}). */
+  planned: (() => void)[];
+  /** Every problem reported to the user, title and action. */
+  problems: string[];
+}
+
+/**
+ * @param find the registry lookup
+ * @param opts the settings of the instance that are not the usual ones
+ * @returns the instance, nothing started yet
+ */
+function instance(find: (type: string) => ProgramEntry | undefined, opts: Partial<ManagerOptions> = {}): Instance {
+  const a = new Memory();
+  const planned: (() => void)[] = [];
+  const problems: string[] = [];
+  const manager = new ProgramManager(
+    {
+      adapter: a,
+      timers: { setTimeout: (fn: () => void) => void planned.push(fn), clearTimeout: () => undefined },
+      find,
+      problems: { report: (_key, title, action) => void problems.push(`${title} ${action}`), forget: () => undefined },
+      moveDevice: () => Promise.resolve(),
+    },
+    { intervalMs: 10_000, scope: "all", limit: 0, ...opts },
+  );
+  return { a, manager, planned, problems };
+}
+
+/** Lets everything under way end. */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 25; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+};
+
+/** The two downloads every program lists. */
+const NAMES = ["first film", "second film"];
+const ITEMS: readonly DownloadItem[] = NAMES.map((name, i) => ({
+  key: `k${i}`,
+  name,
+  status: "downloading",
   sizeBytes: 200,
   doneBytes: 50,
   speedBps: 1_000_000,
-  etaSeconds: null,
-  finishedMs: null,
+  etaSeconds: 60,
   error: "",
-});
+}));
 
-describe("D-02 all programs in one instance, every download a channel of single datapoints", () => {
-  it("runs every program of the instance — several of the same kind too — as a device of that one instance", async () => {
-    const a = new Memory();
-    const polled: string[] = [];
-    const driver = (type: string, id: string): ProgramDriver => ({
+/**
+ * Starts one instance with every program of the catalog — the driver behind each is a stand-in.
+ *
+ * @returns the instance's tree and the programs that were asked
+ */
+async function oneInstance(): Promise<{ a: Memory; asked: Set<string> }> {
+  const asked = new Set<string>();
+  const { a, manager } = instance(type => ({
+    type,
+    needs: [],
+    create: (): ProgramDriver => ({
       type,
-      capabilities: new Set(["globalPause", "add"]),
+      capabilities: new Set(["itemSpeed"]),
       extras: [],
       poll: () => {
-        polled.push(id);
-        return new Promise(() => undefined);
+        asked.add(type);
+        return Promise.resolve({
+          status: { version: "1", paused: false, downloadBps: 0 },
+          items: [...ITEMS],
+          complete: true,
+        });
       },
       command: () => Promise.resolve(),
       close: () => Promise.resolve(),
-    });
-    const entry = (type: string): ProgramEntry => ({
-      type,
-      needs: [],
-      create: cfg => driver(type, `${type}:${cfg.name}`),
-    });
-    const entries: Record<string, ProgramEntry> = {
-      "jdownloader-cloud": entry("jdownloader-cloud"),
-      qbittorrent: entry("qbittorrent"),
-      transmission: entry("transmission"),
-    };
-    const manager = new ProgramManager(
-      {
-        adapter: a,
-        timers: { setTimeout: () => undefined, clearTimeout: () => undefined },
-        find: type => entries[type],
-        problems: { report: () => undefined, forget: () => undefined },
-        moveDevice: () => Promise.resolve(),
-      },
-      { intervalMs: 10_000, scope: "all", limit: 100 },
-    );
-    await manager.start([
-      {
-        id: "jdownloader-2222",
-        type: "jdownloader-cloud",
-        name: "JD",
-        username: "owner@example.com",
-        password: "pw",
-        device: "Office",
-        deviceId: "bbbb2222",
-      },
-      { id: "qbittorrent-nas", type: "qbittorrent", name: "NAS", host: "nas", username: "u", password: "pw" },
-      { id: "qbittorrent-pc", type: "qbittorrent", name: "PC", host: "pc", username: "u", password: "pw" },
-      { id: "transmission-nas", type: "transmission", name: "TR", host: "nas", username: "u", password: "pw" },
-    ]);
-    const devices = [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
-    expect(devices.sort()).toEqual([
-      "dl-manager.0.jdownloader-2222",
-      "dl-manager.0.qbittorrent-nas",
-      "dl-manager.0.qbittorrent-pc",
-      "dl-manager.0.transmission-nas",
-    ]);
-    expect([...new Set(polled)].sort()).toEqual([
-      "jdownloader-cloud:JD",
-      "qbittorrent:NAS",
-      "qbittorrent:PC",
-      "transmission:TR",
-    ]);
+    }),
+  }));
+  await manager.start(
+    CATALOG.map(({ type }) => ({ id: `${type}-nas`, type, name: type, host: `${type}.example`, username: "user" })),
+  );
+  await settle();
+  return { a, asked };
+}
+
+const parent = (id: string): string => id.slice(0, id.lastIndexOf("."));
+
+/**
+ * @param a the instance's tree
+ * @param device a program's device
+ * @returns where its downloads show their status
+ */
+const downloadsOf = (a: Memory, device: string): string[] =>
+  [...a.objects.keys()].filter(id => id.startsWith(`${device}.`) && id.endsWith(".status")).map(parent);
+
+const devicesOf = (a: Memory): string[] => [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
+
+describe("D-02 all programs in one instance, every download a channel of single datapoints", () => {
+  it("runs every program in the one instance, each one a device", async () => {
+    const { a, asked } = await oneInstance();
+    expect([...asked].sort()).toEqual(CATALOG.map(p => p.type).sort());
+    expect(devicesOf(a)).toHaveLength(CATALOG.length);
   });
 
-  it("gives every download its own channel with typed single datapoints, no JSON list anywhere", async () => {
-    const a = new Memory();
-    const tree = new ProgramTree(
-      a,
-      "qbittorrent-nas",
-      "NAS",
-      { type: "qbittorrent", capabilities: new Set(["itemSpeed"]), extras: [] },
-      { scope: "all", limit: 0 },
-    );
-    await tree.load();
-    await tree.ensureDevice(undefined, "http://nas:8080");
-    await tree.sync({
-      status: { version: "1", paused: false, downloadBps: 0 },
-      items: [item("a", "downloading"), item("b", "queued")],
-      complete: true,
-    });
-    const channels = [...a.objects]
-      .filter(([id, o]) => id.startsWith("dl-manager.0.qbittorrent-nas.downloads.") && o.type === "channel")
-      .map(([id]) => id);
-    expect(channels).toHaveLength(2);
-    for (const ch of channels) {
-      const common = (dp: string): ioBroker.StateCommon | undefined =>
-        (a.objects.get(`${ch}.${dp}`) as ioBroker.StateObject | undefined)?.common;
-      expect(a.objects.get(`${ch}.status`)?.type, ch).toBe("state");
-      expect(common("status")?.type, ch).toBe("string");
-      expect(common("progress")?.type, ch).toBe("number");
-      expect(common("speed")?.type, ch).toBe("number");
-      expect(a.states.get(`${ch}.progress`), ch).toBe(25);
-      expect(a.states.get(`${ch}.speed`), ch).toBe(1);
+  it("gives every download a channel of its own", async () => {
+    const { a } = await oneInstance();
+    for (const device of devicesOf(a)) {
+      const downloads = downloadsOf(a, device);
+      expect(new Set(downloads).size, device).toBe(ITEMS.length);
+      for (const download of downloads) {
+        expect(a.objects.get(download)?.type, download).toBe("channel");
+      }
     }
-    expect(channels.map(ch => a.states.get(`${ch}.status`)).sort()).toEqual(["downloading", "queued"]);
-    for (const [id, o] of a.objects) {
-      const common = o.common as Partial<ioBroker.StateCommon>;
-      expect(["array", "object", "json"].includes(String(common.type)), id).toBe(false);
-      expect(String(common.role ?? "").startsWith("json"), id).toBe(false);
+  });
+
+  it("shows a download in typed single datapoints", async () => {
+    const { a } = await oneInstance();
+    const downloads = devicesOf(a).flatMap(device => downloadsOf(a, device));
+    expect(downloads.length, "downloads in the tree").toBeGreaterThan(0);
+    for (const download of downloads) {
+      for (const dp of ["status", "progress", "speed"]) {
+        const id = `${download}.${dp}`;
+        const obj = a.objects.get(id) as ioBroker.StateObject | undefined;
+        expect(obj?.type, id).toBe("state");
+        // a single value a block takes as it is: of the type the datapoint names
+        expect(["string", "number", "boolean"], id).toContain(obj?.common.type);
+        expect(typeof a.states.get(id), id).toBe(obj?.common.type);
+      }
     }
-    for (const [id, v] of a.states) {
-      expect(typeof v === "string" && /^\s*[[{]/.test(v), id).toBe(false);
+  });
+
+  it("puts no list of the downloads into one datapoint", async () => {
+    const { a } = await oneInstance();
+    need(a.states.size > 0, "no value in the tree");
+    for (const [id, value] of a.states) {
+      expect(
+        NAMES.every(name => JSON.stringify(value).includes(name)),
+        id,
+      ).toBe(false);
     }
   });
 });

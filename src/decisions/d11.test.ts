@@ -8,11 +8,13 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { ProgramManager, type ManagerAdapter } from "../lib/core/manager";
-import type { ProgramDriver, ProgramEntry } from "../lib/core/model";
+import { ProtocolError } from "../lib/core/errors";
+import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib/core/manager";
+import type { ProgramEntry } from "../lib/core/model";
 import type { ProgramStore } from "../lib/core/store";
 import { SECRET_FIELDS, STORE_FILE } from "../lib/core/store";
 import { readDataFile, type DataFileCipher } from "../lib/data-file";
+import { CATALOG } from "../lib/programs/catalog";
 import * as mainModule from "../main";
 const { DownloadManagerAdapter } = mainModule as unknown as { DownloadManagerAdapter: new () => ioBroker.Adapter };
 
@@ -54,7 +56,13 @@ class Memory implements ManagerAdapter {
   readonly namespace = "dl-manager.0";
   readonly objects = new Map<string, ioBroker.Object>();
   readonly states = new Map<string, ioBroker.StateValue>();
-  readonly log = { debug: () => undefined, info: () => undefined, warn: () => undefined };
+  /** Every log line, `<level>: <text>`. */
+  readonly lines: string[] = [];
+  readonly log = {
+    debug: (m: string): void => void this.lines.push(`debug: ${m}`),
+    info: (m: string): void => void this.lines.push(`info: ${m}`),
+    warn: (m: string): void => void this.lines.push(`warn: ${m}`),
+  };
   private full(id: string): string {
     return id.startsWith(`${this.namespace}.`) ? id : `${this.namespace}.${id}`;
   }
@@ -69,14 +77,24 @@ class Memory implements ManagerAdapter {
     } as unknown as ioBroker.Object);
     return Promise.resolve();
   }
-  removeObject(): Promise<void> {
+  removeObject(id: string): Promise<void> {
+    const full = this.full(id);
+    for (const key of [...this.objects.keys()].filter(k => k === full || k.startsWith(`${full}.`))) {
+      this.objects.delete(key);
+      this.states.delete(key);
+    }
     return Promise.resolve();
   }
   knownObject(id: string): unknown {
     return this.objects.get(this.full(id));
   }
-  getForeignObjects(): Promise<Record<string, ioBroker.Object>> {
-    return Promise.resolve({});
+  getForeignObjects(pattern: string, type: ioBroker.ObjectType): Promise<Record<string, ioBroker.Object>> {
+    const start = pattern.replace(/\*$/, "");
+    return Promise.resolve(
+      structuredClone(
+        Object.fromEntries([...this.objects].filter(([id, o]) => id.startsWith(start) && o.type === type)),
+      ),
+    );
   }
   knownValue(id: string): ioBroker.StateValue | undefined {
     return this.states.get(this.full(id));
@@ -92,17 +110,102 @@ class Memory implements ManagerAdapter {
     return Promise.resolve(structuredClone(this.objects.get(id) ?? null));
   }
   setForeignObject(id: string, obj: ioBroker.SettableObject): Promise<void> {
-    this.objects.set(id, obj as ioBroker.Object);
+    this.objects.set(id, structuredClone(obj) as ioBroker.Object);
     return Promise.resolve();
   }
 }
 
+/** The instance's program manager on the in-memory store. */
+interface Instance {
+  a: Memory;
+  manager: ProgramManager;
+  /** The next polls, run by hand ({@link pollAgain}). */
+  planned: (() => void)[];
+  /** Every problem reported to the user, title and action. */
+  problems: string[];
+}
+
+/**
+ * @param find the registry lookup
+ * @param opts the settings of the instance that are not the usual ones
+ * @returns the instance, nothing started yet
+ */
+function instance(find: (type: string) => ProgramEntry | undefined, opts: Partial<ManagerOptions> = {}): Instance {
+  const a = new Memory();
+  const planned: (() => void)[] = [];
+  const problems: string[] = [];
+  const manager = new ProgramManager(
+    {
+      adapter: a,
+      timers: { setTimeout: (fn: () => void) => void planned.push(fn), clearTimeout: () => undefined },
+      find,
+      problems: { report: (_key, title, action) => void problems.push(`${title} ${action}`), forget: () => undefined },
+      moveDevice: () => Promise.resolve(),
+    },
+    { intervalMs: 10_000, scope: "all", limit: 0, ...opts },
+  );
+  return { a, manager, planned, problems };
+}
+
+/** Lets everything under way end. */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 25; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+};
+
+/** Every program of the catalog with an account, a password and an API key nothing else is called like. */
+const ROWS = CATALOG.map(({ type, login }) => ({
+  id: `${type}-nas`,
+  type,
+  name: `name of ${type}`,
+  username: login === "account" ? "owner-7f3a@example.com" : "account-7f3a",
+  password: "password-7f3a",
+  apiKey: "apikey-7f3a",
+  ...(login === "account" ? { device: "Office", deviceId: "bbbb2222" } : { host: `${type}.example` }),
+}));
+const REFUSED = "this link is refused";
+
+/**
+ * Starts one instance with every program — a stand-in behind each, which answers its query with an error that names
+ * the whole address, login included.
+ *
+ * @returns the instance's tree
+ */
+async function tree(): Promise<Memory> {
+  const { a, manager } = instance((type): ProgramEntry => ({
+    type,
+    needs: [],
+    create: cfg => ({
+      type,
+      capabilities: new Set(["globalPause", "add"]),
+      extras: [],
+      poll: () =>
+        Promise.reject(
+          new ProtocolError(
+            `${REFUSED}: http://${encodeURIComponent(cfg.username)}:${cfg.password}@${cfg.host || "nas"}/api?apikey=${cfg.apiKey}`,
+          ),
+        ),
+      command: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+    }),
+  }));
+  await manager.start(ROWS);
+  await settle();
+  for (const { id } of ROWS) {
+    need(a.objects.get(`dl-manager.0.${id}`)?.type === "device", `${id} has no device`);
+  }
+  return a;
+}
+
 describe("D-11 the programs live in a file of the data folder, secrets encrypted, nothing of them in the object tree", () => {
-  it("keeps the programs in programs.json in the instance's data folder, which the backup takes along", () => {
-    expect(STORE_FILE).toBe("programs.json");
-    expect(pkg.common.dataFolder).toBe("dl-manager.%INSTANCE%");
+  it("keeps the programs in programs.json in the instance's data folder", () => {
     const adapter = new DownloadManagerAdapter() as unknown as { storeFile: string };
     expect(adapter.storeFile).toBe(join("/opt/iobroker/iobroker-data/dl-manager.0", "programs.json"));
+  });
+
+  it("names that folder as the instance's data, which every ioBroker backup takes along", () => {
+    expect(pkg.common.dataFolder).toBe("dl-manager.%INSTANCE%");
   });
 
   it("stores password and API key encrypted with the adapter's encrypt()", async () => {
@@ -110,90 +213,41 @@ describe("D-11 the programs live in a file of the data folder, secrets encrypted
     try {
       const adapter = new DownloadManagerAdapter() as unknown as { programs: ProgramStore } & DataFileCipher;
       Object.defineProperty(adapter, "storeFile", { value: join(dir, STORE_FILE) });
-      const row = {
-        id: "qbittorrent-nas",
-        type: "qbittorrent",
-        host: "nas",
-        username: "admin",
-        password: "password-of-the-nas",
-        apiKey: "api-key-of-the-nas",
-      };
-      await adapter.programs.write([row]);
+      await adapter.programs.write(structuredClone(ROWS));
       const raw = readFileSync(join(dir, STORE_FILE), "utf8");
-      for (const secret of [row.password, row.apiKey]) {
+      need(raw.includes(ROWS[0].id), "the programs are not in the file");
+      for (const secret of ["password-7f3a", "apikey-7f3a"]) {
         expect(raw.includes(secret), secret).toBe(false);
       }
       const read = readDataFile(dir, STORE_FILE, { cipher: adapter, fields: SECRET_FIELDS });
       expect((read.value as { rows: Record<string, unknown>[] }).rows[0]).toMatchObject({
-        password: row.password,
-        apiKey: row.apiKey,
+        password: "password-7f3a",
+        apiKey: "apikey-7f3a",
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("puts no program list into the instance or the object tree", () => {
+  it("puts no program list into the instance or the object tree", async () => {
     expect(pkg.native).not.toHaveProperty("programs");
-    expect(pkg.instanceObjects.map(o => o._id).filter(id => id === "programs" || id.startsWith("programs."))).toEqual(
-      [],
-    );
+    const ids = [...pkg.instanceObjects.map(o => `dl-manager.0.${o._id}`), ...(await tree()).objects.keys()];
+    expect(ids.filter(id => /^dl-manager\.0\.programs(\.|$)/.test(id))).toEqual([]);
   });
 
-  it("writes neither account nor password of a program into the object tree", async () => {
-    const a = new Memory();
-    const driver = (type: string): ProgramDriver => ({
-      type,
-      capabilities: new Set(["globalPause", "add"]),
-      extras: [],
-      poll: () => new Promise(() => undefined),
-      command: () => Promise.resolve(),
-      close: () => Promise.resolve(),
-    });
-    const entries: Record<string, ProgramEntry> = {
-      "jdownloader-cloud": { type: "jdownloader-cloud", needs: [], create: () => driver("jdownloader-cloud") },
-      qbittorrent: { type: "qbittorrent", needs: [], create: () => driver("qbittorrent") },
-    };
-    const manager = new ProgramManager(
-      {
-        adapter: a,
-        timers: { setTimeout: () => undefined, clearTimeout: () => undefined },
-        find: type => entries[type],
-        problems: { report: () => undefined, forget: () => undefined },
-        moveDevice: () => Promise.resolve(),
-      },
-      { intervalMs: 10_000, scope: "all", limit: 100 },
-    );
-    // an earlier version stored the account in the device's address
-    await a.extendObject("dl-manager.0.jdownloader-2222", {
-      type: "device",
-      common: { name: "JD friend" },
-      native: { type: "jdownloader-cloud", address: "owner@example.com/Office" },
-    });
-    await manager.start([
-      {
-        id: "jdownloader-2222",
-        type: "jdownloader-cloud",
-        name: "JD friend",
-        username: "owner@example.com",
-        password: "cloud-secret",
-        device: "Office",
-        deviceId: "bbbb2222",
-      },
-      {
-        id: "qbittorrent-nas",
-        type: "qbittorrent",
-        name: "NAS",
-        host: "nas",
-        username: "admin",
-        password: "qb-secret",
-      },
-    ]);
-    need(a.objects.get("dl-manager.0.jdownloader-2222")?.type === "device", "the manager built no JDownloader device");
-    need(a.objects.get("dl-manager.0.qbittorrent-nas")?.type === "device", "the manager built no qBittorrent device");
-    const tree = JSON.stringify([...a.objects]) + JSON.stringify([...a.states]);
-    for (const secret of ["owner@example.com", "cloud-secret", "qb-secret"]) {
-      expect(tree.includes(secret), secret).toBe(false);
+  it("writes neither account nor password of any program into the object tree", async () => {
+    const a = await tree();
+    const all = [...a.objects, ...a.states].map(([id, v]) => `${id}: ${JSON.stringify(v)}`);
+    for (const secret of ["owner-7f3a", "account-7f3a", "password-7f3a"]) {
+      expect(
+        all.filter(line => line.includes(secret)),
+        secret,
+      ).toEqual([]);
     }
+    // the program's answer did reach the tree, only without the login
+    need(
+      all.some(line => line.includes(REFUSED)),
+      "no program shows its error",
+    );
   });
 });

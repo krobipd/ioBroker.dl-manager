@@ -7,10 +7,31 @@
 // server you want to have there" · 2026-11-20 18:38, on whether other downloaders' accounts get the same: "of course
 // every downloader, what else". Every program of the catalog with an account way is checked; today that is
 // My.JDownloader.
+import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { DlDeviceManagement, type DmHost } from "../lib/device-management";
-import { dialogType, OFFERED, programForm, rowToForm, storedType } from "../lib/dm-forms";
-import { CATALOG, needsOf, type ProgramInfo } from "../lib/programs/catalog";
+import {
+  dialogType,
+  emptyForm,
+  formFromData,
+  formToRow,
+  programForm,
+  storedType,
+  type DialogType,
+} from "../lib/dm-forms";
+import { CATALOG, type ProgramInfo } from "../lib/programs/catalog";
+
+/**
+ * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
+ *
+ * @param ok what has to hold for the guard to run
+ * @param what what is missing otherwise
+ */
+function need(ok: unknown, what: string): asserts ok {
+  if (!ok) {
+    throw new Error(`the guard cannot run: ${what}`);
+  }
+}
 
 // adapter-core's I18n needs a running adapter; a text is not what this guard checks.
 vi.mock("@iobroker/adapter-core", () => ({
@@ -27,24 +48,16 @@ const itemsOf = (schema: unknown): Items => (schema as { items: Items }).items;
 const run = (expr: string | undefined, data: Record<string, unknown>): unknown =>
   expr === undefined ? false : (new Function("data", `return ${expr}`) as (d: unknown) => unknown)(data);
 
-/**
- * @param what what the guard needs to run at all
- * @param ok whether it is there
- */
-function need(what: string, ok: boolean): void {
-  if (!ok) {
-    throw new Error(`D-03 guard cannot run: ${what}`);
-  }
-}
-
-/** A program the catalog reaches both ways: its local entry and its account entry (same product). */
+/** A program the catalog reaches both ways: its local entry, its account entry (same product) and its dialog. */
 interface BothWays {
   local: ProgramInfo;
   account: ProgramInfo;
+  dialog: DialogType;
 }
 const BOTH: BothWays[] = CATALOG.filter(p => p.login === "account").flatMap(account => {
   const local = CATALOG.find(p => p.label === account.label && p.login !== "account");
-  return local ? [{ local, account }] : [];
+  const dialog = local && dialogType({ type: local.type });
+  return local && dialog ? [{ local, account, dialog }] : [];
 });
 
 /** The dialog field whose choices store the two ways, and the choice of each way. */
@@ -56,13 +69,12 @@ interface WaySwitch {
 }
 /**
  * @param program the program reached both ways
- * @param items the fields of its dialog
- * @returns the switch between the two ways, undefined when the dialog has none
+ * @returns the switch between the two ways in its dialog, undefined when the dialog has none
  */
-function waySwitch(program: BothWays, items: Items): WaySwitch | undefined {
-  for (const [key, item] of Object.entries(items)) {
+function waySwitch(program: BothWays): WaySwitch | undefined {
+  for (const [key, item] of Object.entries(itemsOf(programForm(program.dialog, { takenKeys: [] })))) {
     const choices = item.options?.map(o => o.value) ?? [];
-    const stores = (choice: string): string => storedType(program.local.type, { [key]: choice } as never);
+    const stores = (choice: string): string => storedType(program.dialog, { [key]: choice } as never);
     const local = choices.find(c => stores(c) === program.local.type);
     const account = choices.find(c => stores(c) === program.account.type);
     if (local !== undefined && account !== undefined) {
@@ -72,75 +84,73 @@ function waySwitch(program: BothWays, items: Items): WaySwitch | undefined {
   return undefined;
 }
 
+/**
+ * @param program the program reached both ways
+ * @param answer the dialog's answer
+ * @param field a field of the dialog
+ * @returns whether another value in the field stores another program
+ */
+function stores(program: BothWays, answer: Record<string, unknown>, field: string): boolean {
+  const row = (data: Record<string, unknown>): unknown =>
+    formToRow(program.dialog, formFromData(data, emptyForm(program.dialog)), "guard");
+  const now = (emptyForm(program.dialog) as unknown as Record<string, unknown>)[field];
+  return !isDeepStrictEqual(row(answer), row({ ...answer, [field]: typeof now === "boolean" ? !now : "7" }));
+}
+
 describe("D-03 a program reached locally or through an account", () => {
   it("has one dialog that switches between the two ways", () => {
-    need("a program of the catalog with an account way and a local one", BOTH.length > 0);
+    need(BOTH.length > 0, "no program of the catalog has an account way and a local one");
     for (const program of BOTH) {
-      const offered = OFFERED.map(p => p.type);
-      expect(offered, program.account.type).toContain(program.local.type);
-      expect(offered, program.account.type).not.toContain(program.account.type);
-      expect(dialogType({ type: program.account.type }), program.account.type).toBe(program.local.type);
-      expect(dialogType({ type: program.local.type }), program.local.type).toBe(program.local.type);
-      const items = itemsOf(programForm(program.local.type as never, { takenKeys: [] }));
-      const sw = waySwitch(program, items);
+      const sw = waySwitch(program);
       expect(sw, `${program.local.type}: a switch whose choices store the two ways`).toBeDefined();
       expect(sw?.choices, program.local.type).toHaveLength(2);
-      const reopened = (type: string): unknown => (rowToForm({ type }) as unknown as Record<string, unknown>)[sw!.key];
-      expect(reopened(program.account.type), program.account.type).toBe(sw?.account);
-      expect(reopened(program.local.type), program.local.type).toBe(sw?.local);
     }
   });
 
   it("asks only the fields of the chosen way", () => {
-    need("a program of the catalog with an account way and a local one", BOTH.length > 0);
+    need(BOTH.length > 0, "no program of the catalog has an account way and a local one");
     for (const program of BOTH) {
-      const items = itemsOf(programForm(program.local.type as never, { takenKeys: [] }));
-      const sw = waySwitch(program, items);
+      const sw = waySwitch(program);
       expect(sw, `${program.local.type}: a switch whose choices store the two ways`).toBeDefined();
-      const fieldsOf = (way: ProgramInfo): string[] => needsOf(way).filter(f => f in items);
-      const ways = [
-        { info: program.local, choice: sw!.local, other: program.account },
-        { info: program.account, choice: sw!.account, other: program.local },
-      ];
-      for (const way of ways) {
-        const data = { [sw!.key]: way.choice };
-        const own = fieldsOf(way.info);
-        need(`${way.info.type}: a field of its way in the dialog`, own.length > 0);
-        for (const field of own) {
-          expect(run(items[field].hidden, data), `${way.info.type} asks ${field}`).toBe(false);
+      const items = itemsOf(programForm(program.dialog, { takenKeys: [] }));
+      // the rarer fields stand behind a switch of their own — open, so only the way decides
+      const local = { [sw!.key]: sw!.local, advanced: true };
+      const account = { [sw!.key]: sw!.account, advanced: true };
+      let own = 0;
+      for (const [field, item] of Object.entries(items).filter(([key]) => key !== sw!.key)) {
+        const [ofLocal, ofAccount] = [stores(program, local, field), stores(program, account, field)];
+        if (ofLocal === ofAccount) {
+          continue;
         }
-        for (const field of fieldsOf(way.other).filter(f => !own.includes(f))) {
-          expect(run(items[field].hidden, data), `${way.info.type} does not ask ${field}`).toBe(true);
-        }
+        own++;
+        expect(!run(item.hidden, local), `${field}, reached locally`).toBe(ofLocal);
+        expect(!run(item.hidden, account), `${field}, reached through the account`).toBe(ofAccount);
       }
+      need(own > 0, `no field of ${program.local.type} belongs to one way alone`);
     }
   });
 
   it("lets the user pick the program's installation from the account's list and stores the chosen one", async () => {
-    need("a program of the catalog with an account way and a local one", BOTH.length > 0);
+    need(BOTH.length > 0, "no program of the catalog has an account way and a local one");
     for (const program of BOTH) {
       let stored: Record<string, unknown>[] = [];
-      const asked: string[] = [];
-      const installations = [
-        { id: "aaaa1111", name: "Cellar" },
-        { id: "bbbb2222", name: "Office" },
-      ];
+      // each account has a list of its own
+      const lists: Record<string, { id: string; name: string }[]> = {
+        "me@example.com": [
+          { id: "aaaa1111", name: "Cellar" },
+          { id: "bbbb2222", name: "Office" },
+        ],
+      };
       const host: DmHost = {
         readRows: () => Promise.resolve(structuredClone(stored)),
         updateRows: change => {
-          const next = change(structuredClone(stored));
-          if (next) {
-            stored = structuredClone(next);
-          }
+          stored = structuredClone(change(structuredClone(stored)) ?? stored);
           return Promise.resolve();
         },
         hasObject: () => Promise.resolve(false),
         readState: () => Promise.resolve(undefined),
         test: () => Promise.resolve({ ok: true, version: "1" }),
-        listJdDevices: account => {
-          asked.push(account);
-          return Promise.resolve(structuredClone(installations));
-        },
+        listJdDevices: account => Promise.resolve(structuredClone(lists[account] ?? [])),
         icon: () => undefined,
         iobHost: () => "iobhost",
       };
@@ -153,21 +163,20 @@ describe("D-03 a program reached locally or through an account", () => {
       const dm = new DlDeviceManagement(adapter as never, host) as unknown as {
         getInstanceInfo(): { actions: { handler: (ctx: unknown) => Promise<unknown> }[] };
       };
-      const items = itemsOf(programForm(program.local.type as never, { takenKeys: [] }));
-      const sw = waySwitch(program, items);
+      const sw = waySwitch(program);
       expect(sw, `${program.local.type}: a switch whose choices store the two ways`).toBeDefined();
-      const typed: Record<string, unknown> = { name: "friend", enabled: true, [sw!.key]: sw!.account };
-      for (const field of needsOf(program.account).filter(f => f in items)) {
-        typed[field] = "me@example.com";
-      }
       const offered: string[][] = [];
       const answers: ((schema: { items: Items }) => unknown)[] = [
         () => ({ type: program.local.type }),
-        () => typed,
+        () => ({
+          name: "friend",
+          enabled: true,
+          [sw!.key]: sw!.account,
+          username: "me@example.com",
+          password: "pw",
+        }),
         schema => {
-          const pick = Object.entries(schema.items).find(([, item]) =>
-            installations.some(i => item.options?.some(o => o.value === i.id)),
-          );
+          const pick = Object.entries(schema.items).find(([, item]) => item.options);
           offered.push(pick?.[1].options?.map(o => o.value) ?? []);
           return pick ? { [pick[0]]: "bbbb2222" } : undefined;
         },
@@ -178,10 +187,10 @@ describe("D-03 a program reached locally or through an account", () => {
         openProgress: () => Promise.resolve({ update: () => Promise.resolve(), close: () => Promise.resolve() }),
       };
       await dm.getInstanceInfo().actions[0].handler(ctx);
-      expect(asked, `${program.account.type}: the list of the typed account`).toEqual(["me@example.com"]);
-      expect(offered, `${program.account.type}: the account's installations offered`).toEqual([
-        ["aaaa1111", "bbbb2222"],
-      ]);
+      expect(
+        offered.map(o => [...o].sort()),
+        `${program.account.type}: the account's installations`,
+      ).toEqual([["aaaa1111", "bbbb2222"]]);
       expect(stored, program.account.type).toHaveLength(1);
       expect(stored[0].type, program.account.type).toBe(program.account.type);
       expect(Object.values(stored[0]), `${program.account.type}: the chosen installation`).toContain("bbbb2222");

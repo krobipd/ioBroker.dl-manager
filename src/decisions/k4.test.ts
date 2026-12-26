@@ -23,6 +23,17 @@ const world = vi.hoisted(() => ({
   qbVersion: "v5.2.0",
   stopped: [] as string[],
   started: [] as string[],
+  /** rTorrent's own marks on the torrents the adapter added stopped. */
+  marked: new Set<string>(),
+  // the user adds a download through the adapter; its key is the next number
+  add(stopped: boolean): string {
+    const key = String(this.listed.length + 1);
+    this.listed.push(key);
+    if (!stopped) {
+      this.running.add(key);
+    }
+    return key;
+  },
   halt(keys: string[]): void {
     for (const k of keys) {
       this.stopped.push(k);
@@ -37,6 +48,18 @@ const world = vi.hoisted(() => ({
   },
 }));
 
+/**
+ * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
+ *
+ * @param ok what has to hold for the guard to run
+ * @param what what is missing otherwise
+ */
+function need(ok: unknown, what: string): asserts ok {
+  if (!ok) {
+    throw new Error(`the guard cannot run: ${what}`);
+  }
+}
+
 // adapter-core's I18n needs a running adapter; a text is not what this guard checks.
 vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
@@ -44,8 +67,10 @@ vi.mock("@iobroker/adapter-core", () => ({
 // Each program's client is replaced by one that answers from `world` — this guard checks what the driver asks.
 vi.mock("../lib/programs/transmission/client", () => ({
   TrClient: class {
-    call(method: string, params: { ids?: string[] } = {}): Promise<Record<string, unknown>> {
+    call(method: string, params: { ids?: string[]; paused?: boolean } = {}): Promise<Record<string, unknown>> {
       switch (method) {
+        case "torrent_add":
+          return Promise.resolve({ torrent_added: { hash_string: world.add(params.paused === true) } });
         case "torrent_get":
           return Promise.resolve({
             torrents: world.listed.map(h => ({ hash_string: h, name: h, status: world.running.has(h) ? 4 : 0 })),
@@ -77,9 +102,11 @@ vi.mock("../lib/programs/qbittorrent/client", () => ({
       const torrents = Object.fromEntries(world.listed.map(h => [h, { name: h, state: state(h) }]));
       return Promise.resolve({ text: "", json: () => ({ full_update: true, rid: 1, torrents, server_state: {} }) });
     }
-    post(method: string, params: { hashes?: string } = {}): Promise<string> {
+    post(method: string, params: { hashes?: string; stopped?: string } = {}): Promise<string> {
       const keys = params.hashes?.split("|") ?? [];
-      if (method === "torrents/stop") {
+      if (method === "torrents/add") {
+        world.add(params.stopped === "true");
+      } else if (method === "torrents/stop") {
         world.halt(keys);
       } else if (method === "torrents/start") {
         world.wake(keys);
@@ -101,11 +128,14 @@ vi.mock("../lib/programs/aria2/client", () => ({
       const waiting = world.listed.filter(g => !world.running.has(g)).map(entry);
       return Promise.resolve([{ version: "1.37.0" }, active, waiting, [], {}, {}]);
     }
-    call(method: string, params: string[]): Promise<unknown> {
+    call(method: string, params: unknown[]): Promise<unknown> {
+      if (method === "aria2.addUri") {
+        return Promise.resolve(world.add((params[1] as { pause?: string }).pause === "true"));
+      }
       if (method === "aria2.pause") {
-        world.halt(params);
+        world.halt(params as string[]);
       } else if (method === "aria2.unpause") {
-        world.wake(params);
+        world.wake(params as string[]);
       }
       return Promise.resolve("OK");
     }
@@ -127,6 +157,9 @@ vi.mock("../lib/programs/rqbit/client", () => ({
     getIfServed(): Promise<unknown> {
       return Promise.resolve(undefined);
     }
+    add(): Promise<unknown> {
+      return Promise.resolve({ id: Number(world.add(false)) });
+    }
     post(path: string): Promise<unknown> {
       const [, , key, verb] = path.split("/");
       if (verb === "pause") {
@@ -146,16 +179,31 @@ vi.mock("../lib/programs/rtorrent/client", () => ({
         world.halt([String(params[0])]);
       } else if (method === "d.start") {
         world.wake([String(params[0])]);
+      } else if (method === "load.start") {
+        world.add(false);
+      } else if (method === "load.normal") {
+        world.marked.add(world.add(true));
       }
       return Promise.resolve(method === "system.client_version" ? "0.9.8" : 0);
     }
-    multicall(): Promise<unknown[]> {
+    async multicall(calls: { method: string; params: unknown[] }[]): Promise<unknown[]> {
+      if (!calls.some(c => c.method === "d.multicall2")) {
+        // the adapter takes its marks back
+        for (const { method, params } of calls) {
+          if (method === "d.custom.set") {
+            world.marked.delete(String(params[0]));
+          } else {
+            await this.call(method, ...params);
+          }
+        }
+        return [];
+      }
       // hash, name, state, is_open, is_active, complete, hashing, is_hash_checking, then 11 numbers and texts, held mark
       const row = (h: string): unknown[] => {
         const on = world.running.has(h) ? 1 : 0;
-        return [h, h, on, 1, on, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, "", "", 0, 0, ""];
+        return [h, h, on, 1, on, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, "", "", 0, 0, world.marked.has(h) ? "1" : ""];
       };
-      return Promise.resolve([0, 0, 0, 0, world.listed.map(row)]);
+      return [0, 0, 0, 0, world.listed.map(row)];
     }
     close(): void {}
   },
@@ -173,6 +221,9 @@ vi.mock("../lib/programs/tribler/client", () => ({
         const status = (h: string): string => (world.running.has(h) ? "DOWNLOADING" : "STOPPED");
         return Promise.resolve({ downloads: world.listed.map(h => ({ infohash: h, name: h, status: status(h) })) });
       }
+      if (method === "PUT") {
+        return Promise.resolve({ started: true, infohash: world.add(false) });
+      }
       const key = path.split("/").pop() ?? "";
       if (json?.state === "stop") {
         world.halt([key]);
@@ -189,7 +240,10 @@ vi.mock("../lib/programs/flood/client", () => ({
     version(): Promise<string | null> {
       return Promise.resolve("4.8.0");
     }
-    send(method: string, path: string, json?: { hashes?: string[] }): Promise<unknown> {
+    send(method: string, path: string, json?: { hashes?: string[]; start?: boolean }): Promise<unknown> {
+      if (path === "/torrents/add-urls") {
+        return Promise.resolve([world.add(json?.start === false)]);
+      }
       if (path === "/client/settings") {
         return Promise.resolve({
           throttleGlobalDownSpeed: 0,
@@ -221,6 +275,9 @@ vi.mock("../lib/programs/utorrent/client", () => ({
       return Promise.resolve({ version: { major_version: 3, minor_version: 5, tiny_version: 5 }, build: 46348 });
     }
     call(query: string): Promise<Record<string, unknown>> {
+      if (query.startsWith("action=add-url")) {
+        world.add(false);
+      }
       const keys = query
         .split("&")
         .filter(p => p.startsWith("hash="))
@@ -252,6 +309,9 @@ vi.mock("../lib/programs/hadouken/client", () => ({
           return Promise.resolve({ torrents: world.listed.map(h => [h, world.running.has(h) ? 1 : 0]) });
         case "webui.getSettings":
           return Promise.resolve({ settings: [] });
+        case "webui.addTorrent":
+          world.add((params?.[2] as { paused?: boolean }).paused === true);
+          return Promise.resolve(null);
         case "webui.perform": {
           const [verb, keys] = params as [string, string[]];
           if (verb === "pause") {
@@ -277,6 +337,10 @@ vi.mock("../lib/programs/downloadstation/client", async importOriginal => ({
       if (method === "list") {
         const status = (id: string): string => (world.running.has(id) ? "downloading" : "paused");
         return Promise.resolve({ tasks: world.listed.map(id => ({ id, title: id, status: status(id) })) });
+      }
+      if (method === "create") {
+        world.add(false);
+        return Promise.resolve({});
       }
       const keys = (params.id ?? "").split(",");
       if (method === "pause") {
@@ -305,6 +369,10 @@ vi.mock("../lib/programs/nzbvortex/client", () => ({
           nzbs: world.listed.map(id => ({ id: Number(id), state: 2, isPaused: !world.running.has(id) })),
         });
       }
+      if (resource === "nzb/add") {
+        world.add(false);
+        return Promise.resolve({ result: "ok" });
+      }
       const [, key, verb] = resource.split("/");
       if (verb === "pause") {
         world.halt([key]);
@@ -329,6 +397,9 @@ vi.mock("../lib/programs/freebox/client", () => ({
       if (method === "GET" && resource === "downloads/") {
         const status = (id: string): string => (world.running.has(id) ? "downloading" : "stopped");
         return Promise.resolve(world.listed.map(id => ({ id: Number(id), name: id, type: "bt", status: status(id) })));
+      }
+      if (resource === "downloads/add") {
+        return Promise.resolve({ id: Number(world.add(false)) });
       }
       const key = resource.split("/").pop() ?? "";
       if (body?.json?.status === "stopped") {
@@ -406,7 +477,9 @@ describe("K4 what a program can do decides its datapoints; a missing program pau
         setState: () => Promise.resolve(),
         setStateChanged: () => Promise.resolve(),
       };
-      const tree = new ProgramTree(a, "p", "P", driver, { scope: "all", limit: 0 });
+      // what this one download can be removed with is core decision D-04's matter, so the tree is not told
+      const { capabilities, extras } = driver;
+      const tree = new ProgramTree(a, "p", "P", { type, capabilities, extras }, { scope: "all", limit: 0 });
       await tree.ensureDevice(undefined);
       await tree.sync({
         status: { version: "1", paused: false, downloadBps: 0 },
@@ -428,11 +501,9 @@ describe("K4 what a program can do decides its datapoints; a missing program pau
       const item = rel.filter(id => id.startsWith("downloads.")).map(id => id.split(".").slice(2).join("."));
       const can = (d: { capability?: string }): boolean =>
         !d.capability || driver.capabilities.has(d.capability as never);
-      // a download's datapoint stands exactly when the program can do what it shows — for this download
-      const canWith = (d: { capability?: string }): boolean =>
-        can(d) && (d.capability !== "itemRemove" || (driver.removable?.("k", false) ?? true));
+      // a download's datapoint stands exactly when the program can do what it shows
       for (const d of ITEM_DATAPOINTS) {
-        expect(item.includes(d.id), `${type} downloads.*.${d.id}`).toBe(canWith(d));
+        expect(item.includes(d.id), `${type} downloads.*.${d.id}`).toBe(can(d));
       }
       // a program's own datapoint stands exactly when the program can do what it shows
       for (const d of PROGRAM_DATAPOINTS) {
@@ -448,71 +519,104 @@ describe("K4 what a program can do decides its datapoints; a missing program pau
   });
 
   for (const type of MADE_PAUSE) {
-    it(`pauses ${type} by stopping only what runs, and resumes exactly that after a restart`, async () => {
-      // every program lists the same two downloads: 1 runs, 2 does not
-      const [run, idle] = ["1", "2"];
-      world.listed = [run, idle];
-      world.running = new Set([run]);
+    /**
+     * @param listed the downloads of the program
+     * @param running the ones that run
+     * @returns starts the adapter: a new driver, the pause read back from the datapoint's object
+     */
+    const starts = (listed: string[], running: string[]): (() => ProgramDriver) => {
+      world.listed = [...listed];
+      world.running = new Set(running);
+      world.marked = new Set();
       world.qbVersion = "v5.2.0";
       world.stopped = [];
       world.started = [];
       const store = pausedObject();
-      const deps = (): DriverDeps => ({ ...plainDeps(), pauseStore: objectPauseStore(store, "dl-manager.0.p.paused") });
-      const before = driverOf(type, deps());
+      return () => driverOf(type, { ...plainDeps(), pauseStore: objectPauseStore(store, "dl-manager.0.p.paused") });
+    };
+
+    it(`pauses ${type} by stopping only what runs, and resumes exactly that after a restart`, async () => {
+      const [run, idle] = ["1", "2"];
+      const start = starts([run, idle], [run]);
+      const before = start();
       await before.poll();
       await before.command({ kind: "pauseAll" });
       expect(world.stopped).toEqual([run]);
       expect(world.running.size).toBe(0);
       expect((await before.poll()).status.paused).toBe(true);
 
-      // the adapter restarts: a new driver, the pause read back from the datapoint's object
-      const after = driverOf(type, deps());
+      const after = start();
       expect((await after.poll()).status.paused).toBe(true);
       await after.command({ kind: "resumeAll" });
       expect(world.started).toEqual([run]);
       expect([...world.running]).toEqual([run]);
-      expect([...world.stopped, ...world.started]).not.toContain(idle);
     });
 
-    it(`holds what starts in ${type} during the pause, whoever starts it, and resumes it with the others`, async () => {
-      const [run, idle, restarted, resumed, added, away, single] = ["1", "2", "3", "4", "5", "6", "7"];
-      world.listed = [run, idle, restarted, resumed, away, single];
-      world.running = new Set([run, single]);
-      world.qbVersion = "v5.2.0";
-      world.stopped = [];
-      world.started = [];
-      const store = pausedObject();
-      const deps = (): DriverDeps => ({ ...plainDeps(), pauseStore: objectPauseStore(store, "dl-manager.0.p.paused") });
-      const before = driverOf(type, deps());
+    it(`stops what is started or added in ${type} itself during the pause, and starts it with the others`, async () => {
+      const [run, idle, restarted, away, added] = ["1", "2", "3", "4", "5"];
+      const start = starts([run, idle, restarted, away], [run]);
+      const before = start();
       await before.poll();
       await before.command({ kind: "pauseAll" });
       await before.poll();
-
-      // the user starts one in the program itself and adds another there; both run until the next poll
       world.running.add(restarted);
       world.listed.push(added);
       world.running.add(added);
       expect((await before.poll()).status.paused).toBe(true);
       expect([...world.running]).toEqual([]);
-      // the user resumes one through the adapter: it waits for the end of the pause
-      await before.command({ kind: "resume", key: resumed });
-      expect((await before.poll()).status.paused).toBe(true);
-      expect(world.started).toEqual([]);
-      // the user pauses one that ran before the pause: it is no longer the pause's
-      await before.command({ kind: "pause", key: single });
-      expect((await before.poll()).status.paused).toBe(true);
 
       // the adapter restarts, and one more was started while it was away
       world.running.add(away);
-      const after = driverOf(type, deps());
+      const after = start();
       expect((await after.poll()).status.paused).toBe(true);
       expect([...world.running]).toEqual([]);
       await after.command({ kind: "resumeAll" });
-      expect([...world.started].sort()).toEqual([run, restarted, resumed, added, away]);
-      // what the user stopped stays stopped, before the pause or during it
-      expect([...world.stopped, ...world.started]).not.toContain(idle);
+      expect([...world.running].sort()).toEqual([run, restarted, away, added]);
+    });
+
+    it(`lets a download added to ${type} through the adapter during the pause wait for its end`, async () => {
+      const [run, idle, added] = ["1", "2", "3"];
+      const start = starts([run, idle], [run]);
+      const before = start();
+      await before.poll();
+      await before.command({ kind: "pauseAll" });
+      await before.poll();
+      await before.command({ kind: "add", url: "http://192.0.2.9/file" });
+      need(world.listed.includes(added), `${type} got no new download`);
+      expect((await before.poll()).status.paused).toBe(true);
+      expect([...world.running]).toEqual([]);
+
+      const after = start();
+      await after.poll();
+      await after.command({ kind: "resumeAll" });
+      expect([...world.running].sort()).toEqual([run, added]);
+    });
+
+    it(`lets a download of ${type} the user resumes on its own during the pause wait for its end`, async () => {
+      const [run, resumed] = ["1", "2"];
+      const before = starts([run, resumed], [run])();
+      await before.poll();
+      await before.command({ kind: "pauseAll" });
+      await before.poll();
+      await before.command({ kind: "resume", key: resumed });
+      expect((await before.poll()).status.paused).toBe(true);
+      expect(world.started).toEqual([]);
+      await before.command({ kind: "resumeAll" });
+      expect([...world.running].sort()).toEqual([run, resumed]);
+    });
+
+    it(`leaves stopped in ${type} what the user stopped, before the pause or during it`, async () => {
+      const [run, idle, single] = ["1", "2", "3"];
+      const before = starts([run, idle, single], [run, single])();
+      await before.poll();
+      await before.command({ kind: "pauseAll" });
+      await before.poll();
+      await before.command({ kind: "pause", key: single });
+      await before.poll();
+      await before.command({ kind: "resumeAll" });
       expect(world.stopped).toContain(single);
-      expect(world.running.has(single)).toBe(false);
+      expect(world.started).toEqual([run]);
+      expect([...world.running]).toEqual([run]);
     });
   }
 });
