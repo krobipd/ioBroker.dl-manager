@@ -6,7 +6,7 @@ vi.mock("@iobroker/adapter-core", () => ({
 }));
 
 import { FakeAdapter } from "../../../test/helpers/fake-adapter";
-import type { Capability, DownloadItem, ExtraDefinition, ProgramSnapshot } from "./model";
+import { STATUSES, type Capability, type DownloadItem, type ExtraDefinition, type ProgramSnapshot } from "./model";
 import { KnownObjects } from "../known-objects";
 import { ProgramTree, type TreeOptions } from "./tree";
 import { KnownStates } from "./states";
@@ -280,7 +280,7 @@ describe("ProgramTree — downloads", () => {
     const t = await makeTree(a);
     await t.sync(snap([item("aaaa11112222")]));
     const states = a.objects.get(`${CH}.status`)?.common.states as Record<string, string>;
-    expect(Object.keys(states)).toHaveLength(9);
+    expect(Object.keys(states)).toEqual([...STATUSES]);
     for (const [k, v] of Object.entries(states)) {
       expect(typeof v).toBe("string");
       expect(v).not.toBe(k);

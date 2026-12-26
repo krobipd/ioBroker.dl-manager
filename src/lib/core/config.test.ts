@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { SettingsError } from "../start-failure";
 import type { ProgramEntry } from "./model";
 import {
@@ -289,6 +291,17 @@ describe("parseTreeScope", () => {
     expect(parseTreeScope("unfinishedx")).toBe("all");
     expect(parseTreeScope(undefined)).toBe("all");
     expect(parseTreeScope(3)).toBe("all");
+  });
+});
+
+describe("the tree settings on the settings page", () => {
+  const { items } = JSON.parse(readFileSync(join(process.cwd(), "admin", "jsonConfig.json"), "utf8")) as {
+    items: Record<string, { type?: string; options?: { value: string }[] }>;
+  };
+
+  it("offers the scopes from all to only unfinished, and a number field for the limit", () => {
+    expect(items.treeScope.options?.map(o => o.value)).toEqual(["all", "withoutCompleted", "unfinished"]);
+    expect(items.maxDownloads.type).toBe("number");
   });
 });
 
