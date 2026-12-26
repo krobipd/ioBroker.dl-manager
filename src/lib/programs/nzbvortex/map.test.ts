@@ -29,6 +29,13 @@ describe("NZBVortex map", () => {
     }
   });
 
+  it("calls a download whose files are moved postprocessing", () => {
+    for (const state of [18, 19]) {
+      const entry = entryOf({ ...rows()[0], state });
+      expect(toSnapshot("3.4.3", [entry], 0, false, quiet).items[0].status, String(state)).toBe("postprocessing");
+    }
+  });
+
   it("refuses an entry without a numeric id or a state", () => {
     const [loading] = rows();
     expect(() => entryOf({ ...loading, id: "11" })).toThrow(ProtocolError);

@@ -764,6 +764,11 @@ describe("ProgramManager — user writes", () => {
     await flush();
     expect(w.a.val("summary.last.finished")).toBe("name-k2");
     expect(w.a.val("summary.last.failed")).toBe("name-k4");
+    // no value outside a channel `last` names a download that ended
+    const naming = [...w.a.states.keys()].filter(id => /^name-k\d$/.test(String(w.a.val(id.slice(`${NS}.`.length)))));
+    expect(naming.sort()).toEqual(
+      ["qbittorrent-a", "summary"].flatMap(at => [`${NS}.${at}.last.failed`, `${NS}.${at}.last.finished`]),
+    );
   });
 
   describe("what finished while nobody asked", () => {

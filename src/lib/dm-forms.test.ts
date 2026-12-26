@@ -310,6 +310,14 @@ describe("programForm — only the fields of the program", () => {
     expect(fields("jdownloader")).toEqual(
       [...common, "deleteFiles", "hintCloud", "mode", "password", "username"].sort(),
     );
+    expect(fields("vuze")).toEqual(fields("transmission"));
+    expect(fields("tribler")).toEqual(fields("sabnzbd"));
+    expect(fields("nzbvortex")).toEqual(fields("sabnzbd"));
+    for (const type of ["rqbit", "flood", "utorrent", "hadouken"] as const) {
+      expect(fields(type), type).toEqual(fields("nzbget"));
+    }
+    // rTorrent deletes no files either
+    expect(fields("rtorrent")).toEqual([...common, "password", "username"].sort());
     // the Freebox's token comes from the pairing: no field for it, only the switch to pair anew
     expect(fields("freebox")).toEqual([...common, "deleteFiles", "pair"].sort());
   });

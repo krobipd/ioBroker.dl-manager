@@ -303,6 +303,17 @@ describe("the tree settings on the settings page", () => {
     expect(items.treeScope.options?.map(o => o.value)).toEqual(["all", "withoutCompleted", "unfinished"]);
     expect(items.maxDownloads.type).toBe("number");
   });
+
+  it("asks every setting of the instance, and each one once", () => {
+    const { native } = JSON.parse(readFileSync(join(process.cwd(), "io-package.json"), "utf8")) as {
+      native: Record<string, unknown>;
+    };
+    const asked = Object.entries(items).flatMap(([key, item]) => [
+      key,
+      ...Object.keys((item as { items?: object }).items ?? {}),
+    ]);
+    expect(asked.filter(key => key in native).sort()).toEqual(Object.keys(native).sort());
+  });
 });
 
 describe("parseMaxDownloads", () => {

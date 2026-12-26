@@ -29,6 +29,28 @@ describe("catalog", () => {
     expect(new Set(Object.values(names)).size).toBe(Object.keys(names).length);
   });
 
+  it("lists nothing that only hands downloads on to other software (core decision D-14)", () => {
+    const { excluded } = JSON.parse(readFileSync(join(process.cwd(), "device-sources.json"), "utf8")) as {
+      excluded: Record<string, string>;
+    };
+    const servarr = ["Sonarr", "Radarr", "Lidarr", "Readarr", "Whisparr", "Prowlarr"];
+    const names = [...Object.keys(excluded), ...servarr, "Jackett", "Overseerr", "Jellyseerr"];
+    const listed = CATALOG.map(p => `${p.type} ${p.label}`.toLowerCase());
+    expect(names.filter(name => listed.some(p => p.includes(name.toLowerCase())))).toEqual([]);
+  });
+
+  it("offers the single pause at every program but pyLoad, whose API pauses no single download", () => {
+    const cfg = { name: "x", host: "192.0.2.1", port: 0, https: false, path: "", username: "u", password: "p" };
+    const deps = { setTimeout: () => undefined, clearTimeout: () => undefined, log: console };
+    const without = PROGRAMS.filter(
+      p =>
+        !p
+          .create({ ...cfg, type: p.type, apiKey: "k", device: "d", deviceId: "i" }, deps)
+          .capabilities.has("itemPause"),
+    );
+    expect(without.map(p => p.type)).toEqual(["pyload"]);
+  });
+
   it("finds a known type and nothing for an unknown or inherited name", () => {
     expect(programInfo("deluge")?.port).toBe(8112);
     expect(programInfo("emule")).toBeUndefined();
