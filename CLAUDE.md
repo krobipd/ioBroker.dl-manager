@@ -27,8 +27,9 @@ src/main.ts                      → Lebenszyklus: I18n (erste Anweisung) → `c
                                    Wort, Plätze sichern).finally(cb); ein gescheiterter Start endet über `failStart` des
                                    Flotten-Masters `start-failure.ts` (eine error-Zeile, closeAll, Code 11 bei einem
                                    `SettingsError`, sonst 6 — eine unlesbare `programs.json` ist Code 6);
-                                   ein Stopp mitten im Start (`unloading`) startet kein Programm mehr und wartet ohne Manager
-                                   auf den Start (`starting`), damit nach dem Rückruf nichts mehr schreibt; `ProgramManager.stop`
+                                   ein Stopp mitten im Start (`unloading`) startet kein Programm mehr; ohne Manager setzt er zuerst
+                                   `info.connection` auf falsch und wartet dann auf den Start (`closeAfterStart`), damit nach
+                                   dem Rückruf nichts mehr schreibt; `ProgramManager.stop`
                                    hält jeden Runner sofort an (eine laufende Änderung, z. B. der Umzug nach einer gelernten
                                    My.JD-Id, kann länger dauern als `stopTimeout`) und stoppt danach, was die Änderung noch baute
 src/lib/device-management.ts     → DlDeviceManagement (dm-utils): Karten je Zeile, Details (Objekt-ID), Hinzufügen

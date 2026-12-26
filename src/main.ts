@@ -651,11 +651,24 @@ class DownloadManagerAdapter extends utils.Adapter {
     }
   }
 
+  /**
+   * A stop before the programs run: the start may still be writing. The marker goes out first — a start that outlasts the
+   * stop timeout leaves it standing —, the last word after the start.
+   */
+  private async closeAfterStart(): Promise<void> {
+    try {
+      await this.states.put("info.connection", { val: false, ack: true });
+    } catch (err: unknown) {
+      this.log.debug(`onUnload: the marker was rejected: ${errText(err)}`);
+    }
+    await this.starting;
+    await this.closeAll();
+  }
+
   private onUnload(callback: () => void): void {
     this.unloading = true;
     try {
-      // no manager yet: the start may still be writing — it starts no program now, the last word comes after it
-      void (this.manager ? this.closeAll() : this.starting.then(() => this.closeAll()))
+      void (this.manager ? this.closeAll() : this.closeAfterStart())
         .catch((err: unknown) => this.log.debug(`onUnload: final writes rejected: ${errText(err)}`))
         .finally(callback);
     } catch {

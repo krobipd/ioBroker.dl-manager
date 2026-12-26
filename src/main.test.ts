@@ -360,6 +360,45 @@ describe("DownloadManagerAdapter — start", () => {
     expect(h.store.writeLog.at(-1)).toMatchObject({ id: "info.connection", val: false });
   });
 
+  it.each([
+    ["", false],
+    [", also when that write fails", true],
+  ])("marks the adapter disconnected before a hanging start is over, and answers after it%s", async (_how, fails) => {
+    const { h, polls } = make();
+    await h.store.setState("info.connection", { val: true, ack: true });
+    let release: () => void = () => undefined;
+    const read = h.getStatesAsync;
+    h.getStatesAsync = async p => {
+      await new Promise<void>(resolve => (release = resolve));
+      return read(p);
+    };
+    const calls = h as unknown as { setState(id: string, st: ioBroker.SettableState): Promise<void> };
+    const write = calls.setState;
+    let refused = 0;
+    calls.setState = (id, st) =>
+      fails && id === "info.connection" && refused++ === 0
+        ? Promise.reject(new Error("the database is busy"))
+        : write(id, st);
+    const ready = h.handlers.get("ready")?.();
+    for (let n = 0; n < 5; n++) {
+      await flush();
+    }
+    let answered = false;
+    const stopped = new Promise<void>(resolve =>
+      h.handlers.get("unload")?.(() => {
+        answered = true;
+        resolve();
+      }),
+    );
+    await flush();
+    expect({ connection: h.store.val("info.connection"), answered }).toEqual({ connection: fails, answered: false });
+    release();
+    await Promise.all([ready, stopped]);
+    expect(refused).toBe(fails ? 2 : 0);
+    expect(h.store.val("info.connection")).toBe(false);
+    expect(polls()).toBe(0);
+  });
+
   it("starts no program on a stop while the programs start", async () => {
     const { h, polls } = make();
     const objects = h.getForeignObjectsAsync;

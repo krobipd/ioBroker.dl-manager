@@ -174,6 +174,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: a download forced in NZBGet during its pause shows as downloading instead of paused
 - Fixed: NZBGet sizes no longer count repair files it holds back, and rTorrent labels set in ruTorrent show with their spaces and special characters
 - Fixed: after a start or once a program is switched on, the last finished download in the summary is the newest of all programs, not the one of the program that answered last
+- Fixed: an adapter stopped while it is still starting no longer stays shown as connected
 
 ### 0.5.0 (2026-11-19) — stable
 
