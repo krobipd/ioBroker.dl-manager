@@ -21,6 +21,6 @@ describe("manifest — the device manager can talk to the adapter", () => {
     expect((read("package.json").dependencies as Record<string, string>)["@iobroker/dm-utils"]).toBeDefined();
     const items = (read("admin/jsonConfig.json").items ?? {}) as Record<string, { type?: string }>;
     expect(Object.values(items).filter(i => i.type === "deviceManager")).toHaveLength(1);
-    expect(Object.values(items).filter(i => i.type === "table")).toHaveLength(0);
+    expect(Object.values(items).filter(i => i.type === "table" || i.type === "accordion")).toHaveLength(0);
   });
 });

@@ -230,10 +230,10 @@ async function world(): Promise<World> {
 }
 
 describe("D-08 the card shows, it controls nothing", () => {
-  it("shows every program on a card", async () => {
-    const names = (await world()).cards.map(card => card.name);
-    for (const { name } of ROWS) {
-      expect(names).toContain(name);
+  it("shows on every card the program it belongs to", async () => {
+    const programs = ROWS.map(row => row.name);
+    for (const card of (await world()).cards) {
+      expect(programs, card.id).toContain(card.name);
     }
   });
 
