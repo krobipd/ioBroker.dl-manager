@@ -32,9 +32,9 @@ function written(state: ioBroker.SettableState): Written {
  * a lost command gets corrected; and a deleted object ({@link KnownStates.remove}), whose value js-controller deletes
  * with it, so a channel that comes back gets every value again.
  *
- * The writes of one state happen in the order they were asked for: a write waits for the one before, compares when it is
- * its turn and remembers its value once the database has it. Side by side, the second of two values of one moment would
- * compare with the value before the first, and stay away.
+ * Whatever changes this memory for one state happens in the order it was asked for: a write waits for the one before,
+ * compares when it is its turn and remembers its value once the database has it; forgetting waits its turn as well. Side
+ * by side, the second of two values of one moment would compare with the value before the first, and stay away.
  */
 export class KnownStates {
   private readonly last = new Map<string, Written>();
@@ -152,12 +152,25 @@ export class KnownStates {
   }
 
   /**
+   * Forgets a state at once, or after the writes that are still under way for it.
+   *
+   * @param key the full id
+   */
+  private drop(key: string): void {
+    if (this.turns.has(key)) {
+      void this.inTurn(key, () => void this.last.delete(key)).catch(() => undefined);
+    } else {
+      this.last.delete(key);
+    }
+  }
+
+  /**
    * Someone else wrote this state — its next put writes, whatever this instance wrote before.
    *
    * @param id own or full id
    */
   public forget(id: string): void {
-    this.last.delete(this.full(id));
+    this.drop(this.full(id));
   }
 
   /**
@@ -169,9 +182,10 @@ export class KnownStates {
    */
   public remove(id: string, opts: { recursive: boolean }): void {
     const key = this.full(id);
-    for (const k of [...this.last.keys()]) {
+    // a state on its way for the first time is not remembered yet
+    for (const k of new Set([...this.last.keys(), ...this.turns.keys()])) {
       if (k === key || (opts.recursive && k.startsWith(`${key}.`))) {
-        this.last.delete(k);
+        this.drop(k);
       }
     }
   }

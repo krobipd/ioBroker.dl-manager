@@ -72,7 +72,7 @@ src/lib/known-objects.ts         → jede Löschung eines eigenen Objekts läuft
                                    Löschoptionen vorbei) und vergisst den Wert, der Baum wird nur beim Start gelesen
 src/lib/core/states.ts           → KnownStates: EIN Wertespeicher, jeder Zustand im Speicher verglichen und je Datenpunkt der
                                    Reihe nach geschrieben (`inTurn`; `idle` beim Stopp); get (Karte, Baum),
-                                   forget (fremder Schreibvorgang), remove (gelöschtes Objekt)
+                                   forget (fremder Schreibvorgang), remove (gelöschtes Objekt) — beide nach dem, was noch unterwegs ist
 src/lib/core/summary.ts          → info.* und summary.* aus allen Programmen
 src/lib/core/commands.ts         → routeState: Datenpunkt-Id → pauseAll / Befehl an Programm / ignorieren
 src/lib/core/http.ts             → HttpClient: Timeout über Adapter-Timer, Cookies, keine Weiterleitungen, multipart,

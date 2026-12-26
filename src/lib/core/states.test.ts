@@ -177,6 +177,38 @@ describe("KnownStates", () => {
       expect([db.get("x"), k.get("x")]).toEqual(["A", "A"]);
     });
 
+    it.each<[string, (k: KnownStates) => void]>([
+      ["a user's write", k => k.forget(`${NS}.dev.x`)],
+      ["the delete of the device", k => k.remove("dev", { recursive: true })],
+    ])("remembers nothing of a write %s overtakes before its answer", async (_what, forget) => {
+      const { k, writes } = slow();
+      const first = k.put("dev.x", A);
+      await step();
+      forget(k);
+      await first;
+      await k.put("dev.x", A);
+      expect(writes).toEqual(["A", "A"]);
+    });
+
+    it("remembers nothing of a write that still waits when its object is deleted", async () => {
+      const { k, writes } = slow();
+      const both = Promise.all([k.put("dev.x", A), k.put("dev.x", B)]);
+      k.remove("dev", { recursive: true });
+      await both;
+      await k.put("dev.x", B);
+      expect(writes).toEqual(["A", "B", "B"]);
+    });
+
+    it("forgets at once while nothing is written", async () => {
+      const { k } = slow();
+      await k.put("dev.x", A);
+      k.forget("dev.x");
+      expect(k.get("dev.x")).toBeUndefined();
+      await k.put("dev.x", A);
+      k.remove("dev", { recursive: true });
+      expect(k.get("dev.x")).toBeUndefined();
+    });
+
     it("lets writes of different states run side by side and keeps no finished one", async () => {
       const { k, writes, refuse } = slow();
       refuse(1);
