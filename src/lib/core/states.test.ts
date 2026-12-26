@@ -102,4 +102,97 @@ describe("KnownStates", () => {
     await k.put("dev.online", { val: true, ack: true });
     expect(a.stateWrites).toBe(1);
   });
+
+  describe("several writes at once", () => {
+    /** A database that needs a moment for the way there and for its answer. */
+    const slow = (): {
+      k: KnownStates;
+      db: Map<string, unknown>;
+      writes: unknown[];
+      refuse: (times: number) => void;
+    } => {
+      const db = new Map<string, unknown>();
+      const writes: unknown[] = [];
+      let refused = 0;
+      const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+      const k = new KnownStates({
+        namespace: NS,
+        getStates: () => Promise.resolve({}),
+        setState: async (id, st) => {
+          writes.push(st.val);
+          await tick();
+          if (refused > 0) {
+            refused--;
+            throw new Error("the database is busy");
+          }
+          db.set(id, st.val);
+          await tick();
+        },
+      });
+      return { k, db, writes, refuse: times => void (refused = times) };
+    };
+    const step = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+    const A = { val: "A", ack: true };
+    const B = { val: "B", ack: true };
+
+    it("two different values of one moment end with the last one", async () => {
+      const { k, db } = slow();
+      await k.put("x", A);
+      await Promise.all([k.put("x", B), k.put("x", A)]);
+      expect([db.get("x"), k.get("x")]).toEqual(["A", "A"]);
+    });
+
+    it("writes the value from before a failed write again — the database may hold either", async () => {
+      const { k, writes, refuse } = slow();
+      await k.put("x", A);
+      refuse(1);
+      await expect(k.put("x", B)).rejects.toThrow("busy");
+      expect(k.get("x")).toBeUndefined();
+      await k.put("x", A);
+      expect(writes).toEqual(["A", "B", "A"]);
+    });
+
+    it("writes a value whose first write fails when the same value comes a second time in that moment", async () => {
+      const { k, db, refuse } = slow();
+      refuse(1);
+      const [first, second] = await Promise.allSettled([k.put("x", A), k.put("x", A)]);
+      expect([first.status, second.status]).toEqual(["rejected", "fulfilled"]);
+      expect(db.get("x")).toBe("A");
+    });
+
+    it("lets a third value wait for the second when the first is through", async () => {
+      const { k, db } = slow();
+      const first = k.put("x", A);
+      const second = k.put("x", B);
+      await first;
+      await Promise.all([second, k.put("x", A)]);
+      expect([db.get("x"), k.get("x")]).toEqual(["A", "A"]);
+    });
+
+    it("keeps the order between a compared and an unconditional write", async () => {
+      const { k, db } = slow();
+      const first = k.put("x", A);
+      await step();
+      await Promise.all([first, k.set("x", B), k.put("x", A)]);
+      expect([db.get("x"), k.get("x")]).toEqual(["A", "A"]);
+    });
+
+    it("lets writes of different states run side by side and keeps no finished one", async () => {
+      const { k, writes, refuse } = slow();
+      refuse(1);
+      const all = Promise.allSettled([k.put("x", A), k.put("y", B)]);
+      expect(writes).toEqual(["A", "B"]);
+      await all;
+      expect((k as unknown as { turns: Map<string, unknown> }).turns.size).toBe(0);
+    });
+
+    it("is idle once every write that waits has gone through", async () => {
+      const { k, db } = slow();
+      void k.put("x", A);
+      void k.put("x", B);
+      void k.put("y", A);
+      await k.idle();
+      expect([db.get("x"), db.get("y")]).toEqual(["B", "A"]);
+    });
+  });
 });

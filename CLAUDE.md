@@ -70,7 +70,8 @@ src/lib/core/transitions.ts      → rein: welche Downloads seit der letzten Abf
 src/lib/known-objects.ts         → jede Löschung eines eigenen Objekts läuft über `forgetObject` in main.ts; ein Umzug (Flotten-Master
                                    `datapoint-move.ts`, `move` in main.ts) nimmt den Adapter selbst (`this`), schreibt über `replace` und löscht über `deleteMoved` (an den
                                    Löschoptionen vorbei) und vergisst den Wert, der Baum wird nur beim Start gelesen
-src/lib/core/states.ts           → KnownStates: EIN Wertespeicher, jeder Zustand im Speicher verglichen; get (Karte, Baum),
+src/lib/core/states.ts           → KnownStates: EIN Wertespeicher, jeder Zustand im Speicher verglichen und je Datenpunkt der
+                                   Reihe nach geschrieben (`inTurn`; `idle` beim Stopp); get (Karte, Baum),
                                    forget (fremder Schreibvorgang), remove (gelöschtes Objekt)
 src/lib/core/summary.ts          → info.* und summary.* aus allen Programmen
 src/lib/core/commands.ts         → routeState: Datenpunkt-Id → pauseAll / Befehl an Programm / ignorieren
@@ -124,7 +125,7 @@ abgenommen hat, steht nur im versiegelten Block darunter. Code und Recherche ver
 14. **Eine Kartenänderung wird in `programs.json` gespeichert und live übernommen (`ProgramManager.apply`; D-07, D-11)** — die Instanz startet nicht neu, und weil die Programme nie im Instanzobjekt stehen, kann die Einstellungsseite keine Programmliste zurückschreiben.
 15. **Doppelt ist dieselbe Adresse (Host, tatsächlicher Port und Pfad, ohne Schema) oder dasselbe My.JDownloader-Konto samt Instanz (D-07)** — der Dialog weist es ab, der Adapter fragt die zweite Zeile nicht (`same program as <id>`); eine ausgeschaltete Zeile fragt nichts und zählt nicht.
 16. **Die Geräte-ID `<programm>-<stück>` vergibt der Adapter einmal beim Hinzufügen und rechnet sie nie neu (`native.idScheme = 3`)** — My.JDownloader die letzten 4 Zeichen der Konto-Id, lokal der Rechner aus der Adresse, belegt → nächste Stufe (`device-id.ts`); der Name ist nur Anzeigename, ein ID-Feld gibt es nicht.
-17. **Ein Wertespeicher (`KnownStates`)** — jeder Zustand im Speicher verglichen und auch dort gelesen (Karte, Baum), nie einzeln aus der Datenbank; ein fremder Schreibvorgang (ack:false) und ein gelöschtes Objekt lassen ihn vergessen; abonniert wird vor dem Start.
+17. **Ein Wertespeicher (`KnownStates`)** — jeder Zustand im Speicher verglichen und auch dort gelesen (Karte, Baum), nie einzeln aus der Datenbank; je Datenpunkt ein Schreibvorgang nach dem anderen, der Stopp antwortet erst danach; ein fremder Schreibvorgang (ack:false) und ein gelöschtes Objekt lassen ihn vergessen; abonniert wird vor dem Start.
 18. **Eine Karte warnt nur bei einem echten Fehler** — eine Zeile, die nicht laufen kann, mit ihrem Problem (ihr `error` sagt `Unknown`), sonst mit dem Text des Programms; `Unknown` und leer zeichnen kein Warndreieck (dm-gui zeigt jeden Text).
 19. **Ein Gerätemanager-Dialog sperrt OK über `applyDisabledRule` aus allen Feldprüfungen (`applyRuleOf`)** — `validatorNoSaveOnError` und `validatorErrorText` wirken dort nicht; kein Feld-Ausdruck enthält das Wort `return` (json-config läuft ihn sonst ohne eigenes `return`), eingebettete Werte gehen durch `literal()`, Radio-Beschriftungen sind einfache Zeichenketten (`tText`), weil json-config sie roh zeigt.
 20. Versiegelt: D-08.

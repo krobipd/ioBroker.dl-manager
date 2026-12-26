@@ -1372,6 +1372,40 @@ describe("DownloadManagerAdapter — unload", () => {
     expect(seen).toEqual({ online: false, error: "Unknown", connection: false });
   });
 
+  it("calls back only after the writes that still wait — also when the last word fails", async () => {
+    for (const fails of [false, true]) {
+      const { h } = make();
+      await h.handlers.get("ready")?.();
+      await flush();
+      const calls = h as unknown as { setState(id: string, st: ioBroker.SettableState): Promise<void> };
+      const write = calls.setState;
+      let answer: () => void = () => undefined;
+      calls.setState = async (id, st) => {
+        if (id === "qbittorrent-nas.version") {
+          await new Promise<void>(resolve => (answer = resolve));
+        } else if (fails) {
+          throw new Error("the database is busy");
+        }
+        await write(id, st);
+      };
+      const states = (h as unknown as { states: { set(id: string, s: ioBroker.SettableState): Promise<void> } }).states;
+      void states.set("qbittorrent-nas.version", { val: "5.0", ack: true });
+      let answered = false;
+      const stopped = new Promise<void>(resolve =>
+        h.handlers.get("unload")?.(() => {
+          answered = true;
+          resolve();
+        }),
+      );
+      await flush();
+      await flush();
+      expect(answered).toBe(false);
+      answer();
+      await stopped;
+      expect(h.store.writeLog.some(w => w.id === "qbittorrent-nas.version" && w.val === "5.0")).toBe(true);
+    }
+  });
+
   it("forwards a user write and ignores an acknowledged one", async () => {
     const { h } = make();
     await h.handlers.get("ready")?.();

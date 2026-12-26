@@ -16,6 +16,14 @@ interface Written {
 }
 
 /**
+ * @param state a state to write
+ * @returns what decides whether the next one differs from it
+ */
+function written(state: ioBroker.SettableState): Written {
+  return { val: state.val ?? null, ack: state.ack === true, q: state.q ?? 0 };
+}
+
+/**
  * The adapter's own states, read once at start and then known from its own writes — the one place that decides
  * whether a value has to be written. `setStateChangedAsync` would read the database on every call.
  *
@@ -23,15 +31,70 @@ interface Written {
  * ({@link KnownStates.forget}), so the next poll writes the program's value even when it is the one written before and
  * a lost command gets corrected; and a deleted object ({@link KnownStates.remove}), whose value js-controller deletes
  * with it, so a channel that comes back gets every value again.
+ *
+ * The writes of one state happen in the order they were asked for: a write waits for the one before, compares when it is
+ * its turn and remembers its value once the database has it. Side by side, the second of two values of one moment would
+ * compare with the value before the first, and stay away.
  */
 export class KnownStates {
   private readonly last = new Map<string, Written>();
+  /** The last one in line per state being written — it settles with its turn and never rejects. */
+  private readonly turns = new Map<string, Promise<void>>();
 
   /** @param a the adapter */
   public constructor(private readonly a: KnownStatesAdapter) {}
 
   private full(id: string): string {
     return ownId(this.a.namespace, id);
+  }
+
+  /**
+   * @param key the full id
+   * @param task what is done once everything asked for this state before is done
+   * @returns the task's own end
+   */
+  private async inTurn(key: string, task: () => Promise<void> | void): Promise<void> {
+    const before = this.turns.get(key);
+    let done: () => void = () => undefined;
+    const turn = new Promise<void>(resolve => (done = resolve));
+    this.turns.set(key, turn);
+    try {
+      if (before) {
+        await before;
+      }
+      await task();
+    } finally {
+      if (this.turns.get(key) === turn) {
+        this.turns.delete(key);
+      }
+      done();
+    }
+  }
+
+  /**
+   * The write itself, in its turn.
+   *
+   * @param key the full id
+   * @param id the id as given
+   * @param state the state
+   * @param now what is remembered of it
+   */
+  private async write(key: string, id: string, state: ioBroker.SettableState, now: Written): Promise<void> {
+    try {
+      await this.a.setState(id, state);
+      this.last.set(key, now);
+    } catch (err: unknown) {
+      // whether it reached the database is open: the next put writes
+      this.last.delete(key);
+      throw err;
+    }
+  }
+
+  /** @returns when no write waits any more */
+  public async idle(): Promise<void> {
+    while (this.turns.size > 0) {
+      await Promise.all(this.turns.values());
+    }
   }
 
   /**
@@ -65,13 +128,16 @@ export class KnownStates {
    * @param id own or full id
    * @param state the state
    */
-  public async put(id: string, state: ioBroker.SettableState): Promise<void> {
-    const was = this.last.get(this.full(id));
-    const now: Written = { val: state.val ?? null, ack: state.ack === true, q: state.q ?? 0 };
-    if (was && was.val === now.val && was.ack === now.ack && was.q === now.q) {
-      return;
-    }
-    await this.set(id, state);
+  public put(id: string, state: ioBroker.SettableState): Promise<void> {
+    const key = this.full(id);
+    const now = written(state);
+    return this.inTurn(key, () => {
+      const was = this.last.get(key);
+      if (was && was.val === now.val && was.ack === now.ack && was.q === now.q) {
+        return undefined;
+      }
+      return this.write(key, id, state, now);
+    });
   }
 
   /**
@@ -80,9 +146,9 @@ export class KnownStates {
    * @param id own or full id
    * @param state the state
    */
-  public async set(id: string, state: ioBroker.SettableState): Promise<void> {
-    await this.a.setState(id, state);
-    this.last.set(this.full(id), { val: state.val ?? null, ack: state.ack === true, q: state.q ?? 0 });
+  public set(id: string, state: ioBroker.SettableState): Promise<void> {
+    const key = this.full(id);
+    return this.inTurn(key, () => this.write(key, id, state, written(state)));
   }
 
   /**

@@ -670,6 +670,7 @@ class DownloadManagerAdapter extends utils.Adapter {
     try {
       void (this.manager ? this.closeAll() : this.closeAfterStart())
         .catch((err: unknown) => this.log.debug(`onUnload: final writes rejected: ${errText(err)}`))
+        .then(() => this.states.idle())
         .finally(callback);
     } catch {
       callback();
