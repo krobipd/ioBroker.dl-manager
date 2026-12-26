@@ -53,7 +53,7 @@ class DownloadManagerAdapter extends utils.Adapter {
   /** The own object tree, read once at start — an object is written only when it differs. */
   private readonly known: KnownObjects;
   /** The own states, read once at start — read-only ones are compared in memory. */
-  private readonly states: KnownStates;
+  private readonly knownStates: KnownStates;
   /**
    * The programs as cards in the admin (device manager) — it answers the `dm:*` messages itself. Built in `onReady` once
    * I18n and the known tree and values are there: dm-utils listens for messages from its constructor on.
@@ -85,7 +85,7 @@ class DownloadManagerAdapter extends utils.Adapter {
     super({ ...options, name: "dl-manager" });
     const namespace = (): string => this.namespace;
     this.known = new KnownObjects(this);
-    this.states = new KnownStates({
+    this.knownStates = new KnownStates({
       get namespace(): string {
         return namespace();
       },
@@ -116,12 +116,12 @@ class DownloadManagerAdapter extends utils.Adapter {
       readRows: () => this.programs.read(),
       updateRows: change => this.updateRows(change),
       hasObject: relId => Promise.resolve(this.known.get(relId) !== undefined),
-      readState: relId => Promise.resolve(this.states.get(relId)),
-      test: row => testProgram(row, this.find, { ...this.timers, log: this.log }),
-      listJdDevices: (email, password) => listMyJdDevices(email, password, this.timers),
+      readState: relId => Promise.resolve(this.knownStates.get(relId)),
+      test: row => testProgram(row, this.find, { ...this.httpTimers, log: this.log }),
+      listJdDevices: (email, password) => listMyJdDevices(email, password, this.httpTimers),
       // the Freebox shows app and device on its display and in its list of apps
       pairFreebox: endpoint =>
-        pairFreebox(endpoint, this.timers, {
+        pairFreebox(endpoint, this.httpTimers, {
           name: "ioBroker dl-manager",
           version: this.version ?? "",
           device: this.host || "ioBroker",
@@ -275,8 +275,8 @@ class DownloadManagerAdapter extends utils.Adapter {
   private async moveWhileRunning(oldId: string, newId: string): Promise<boolean> {
     const moved = await this.move(oldId, newId);
     if (moved) {
-      this.states.remove(oldId, { recursive: true });
-      await this.states.load(newId);
+      this.knownStates.remove(oldId, { recursive: true });
+      await this.knownStates.load(newId);
     }
     return moved;
   }
@@ -448,7 +448,7 @@ class DownloadManagerAdapter extends utils.Adapter {
   }
 
   /** The adapter's timers — they are cleared when the adapter stops — and the call budget every request waits for. */
-  private get timers(): HttpTimers {
+  private get httpTimers(): HttpTimers {
     return {
       setTimeout: (cb, ms) => this.setTimeout(cb, ms),
       clearTimeout: t => this.clearTimeout(t),
@@ -478,7 +478,7 @@ class DownloadManagerAdapter extends utils.Adapter {
    */
   private async forgetObject(id: string, opts: { recursive: boolean }): Promise<void> {
     await this.known.remove(id, opts);
-    this.states.remove(id, opts);
+    this.knownStates.remove(id, opts);
   }
 
   /** @returns the object and state access of the program manager */
@@ -492,9 +492,9 @@ class DownloadManagerAdapter extends utils.Adapter {
       knownObject: id => this.known.get(id),
       getForeignObjects: (pattern, type) => this.foreignObjects(pattern, type),
       getForeignObjectAsync: id => this.getForeignObjectAsync(id),
-      knownValue: id => this.states.get(id),
-      setState: (id, state) => this.states.set(id, state),
-      setStateChanged: (id, state) => this.states.put(id, state),
+      knownValue: id => this.knownStates.get(id),
+      setState: (id, state) => this.knownStates.set(id, state),
+      setStateChanged: (id, state) => this.knownStates.put(id, state),
     };
   }
 
@@ -502,7 +502,7 @@ class DownloadManagerAdapter extends utils.Adapter {
     return new ProgramManager(
       {
         adapter: this.managerAdapter(),
-        timers: this.timers,
+        timers: this.httpTimers,
         find: this.find,
         problems: {
           report: (key, title, action) => this.problems.report({ key, title, action }),
@@ -540,7 +540,7 @@ class DownloadManagerAdapter extends utils.Adapter {
       this.log.debug(`start: own objects read`);
       await this.settleDevices(open);
       // after the moves: they write values past this memory
-      await this.states.load();
+      await this.knownStates.load();
       // after the moves: a value moved onto a manifest object of `summary.last` brought its old name along
       await this.refreshManifestObjects();
       this.log.debug(`start: devices settled`);
@@ -620,7 +620,7 @@ class DownloadManagerAdapter extends utils.Adapter {
         return;
       }
       // a user or a script wrote it: the next poll writes the program's value, even the one written before
-      this.states.forget(id);
+      this.knownStates.forget(id);
       if (!this.manager) {
         return;
       }
@@ -644,7 +644,7 @@ class DownloadManagerAdapter extends utils.Adapter {
     const manager = this.manager;
     this.manager = null;
     try {
-      await (manager ? manager.stop() : this.states.put("info.connection", { val: false, ack: true }));
+      await (manager ? manager.stop() : this.knownStates.put("info.connection", { val: false, ack: true }));
     } finally {
       // after the stop closed every client: no call is still waiting for its place
       this.keepBudget();
@@ -657,7 +657,7 @@ class DownloadManagerAdapter extends utils.Adapter {
    */
   private async closeAfterStart(): Promise<void> {
     try {
-      await this.states.put("info.connection", { val: false, ack: true });
+      await this.knownStates.put("info.connection", { val: false, ack: true });
     } catch (err: unknown) {
       this.log.debug(`onUnload: the marker was rejected: ${errText(err)}`);
     }
@@ -670,7 +670,7 @@ class DownloadManagerAdapter extends utils.Adapter {
     try {
       void (this.manager ? this.closeAll() : this.closeAfterStart())
         .catch((err: unknown) => this.log.debug(`onUnload: final writes rejected: ${errText(err)}`))
-        .then(() => this.states.idle())
+        .then(() => this.knownStates.idle())
         .finally(callback);
     } catch {
       callback();

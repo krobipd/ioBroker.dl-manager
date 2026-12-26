@@ -654,17 +654,17 @@ describe("DownloadManagerAdapter — start", () => {
     await flush();
     const inner = h as unknown as {
       known: { get(id: string): unknown };
-      states: { get(id: string): unknown };
+      knownStates: { get(id: string): unknown };
     };
-    expect(inner.states.get("qbittorrent-nas.last.finished")).toBe("movie.mkv");
+    expect(inner.knownStates.get("qbittorrent-nas.last.finished")).toBe("movie.mkv");
     await hostOf(h).updateRows(rows => rows.map(r => ({ ...r, idPending: true })));
-    expect([inner.known.get("qbittorrent-nas"), inner.states.get("qbittorrent-nas.last.finished")]).toEqual([
+    expect([inner.known.get("qbittorrent-nas"), inner.knownStates.get("qbittorrent-nas.last.finished")]).toEqual([
       undefined,
       undefined,
     ]);
     expect(inner.known.get("qbittorrent-h1.last.finished")).toBeDefined();
     // no poll writes this one: it is known because the move's result was read
-    expect(inner.states.get("qbittorrent-h1.last.finished")).toBe("movie.mkv");
+    expect(inner.knownStates.get("qbittorrent-h1.last.finished")).toBe("movie.mkv");
     expect(h.store.logs.filter(l => l.level === "info" && l.msg.includes("Moved"))).toEqual([
       { level: "info", msg: "Moved dl-manager.0.qbittorrent-nas → dl-manager.0.qbittorrent-h1" },
     ]);
@@ -1388,7 +1388,8 @@ describe("DownloadManagerAdapter — unload", () => {
         }
         await write(id, st);
       };
-      const states = (h as unknown as { states: { set(id: string, s: ioBroker.SettableState): Promise<void> } }).states;
+      const states = (h as unknown as { knownStates: { set(id: string, s: ioBroker.SettableState): Promise<void> } })
+        .knownStates;
       void states.set("qbittorrent-nas.version", { val: "5.0", ack: true });
       let answered = false;
       const stopped = new Promise<void>(resolve =>
@@ -1437,7 +1438,8 @@ describe("DownloadManagerAdapter — unload", () => {
     const { h } = make();
     await h.handlers.get("ready")?.();
     await flush();
-    const states = (h as unknown as { states: { put(id: string, s: ioBroker.SettableState): Promise<void> } }).states;
+    const states = (h as unknown as { knownStates: { put(id: string, s: ioBroker.SettableState): Promise<void> } })
+      .knownStates;
     const id = "qbittorrent-nas.paused";
     await states.put(id, { val: false, ack: true });
     await h.store.setState(id, { val: true, ack: false });
