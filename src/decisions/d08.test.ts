@@ -28,7 +28,6 @@ vi.mock("@iobroker/adapter-core", () => ({
 
 interface Card {
   id: string;
-  name: string;
   controls?: unknown;
   actions: { id: string; handler: (id: string, ctx: unknown) => Promise<unknown> }[];
 }
@@ -152,11 +151,14 @@ interface World extends Instance {
   cards: Card[];
   /** Every command a program got, with the program. */
   got: { type: string; cmd: Command }[];
+  /** The downloads that load at each program. */
+  runs: Map<string, Set<string>>;
 }
 
 /** @returns the instance, every program with the capabilities of its real driver */
 async function world(): Promise<World> {
   const got: World["got"] = [];
+  const runs: World["runs"] = new Map(ROWS.map(({ type }) => [type, new Set(["k", "l"])]));
   const one = instance(type => {
     const real = findProgram(type);
     return (
@@ -169,22 +171,25 @@ async function world(): Promise<World> {
           poll: () =>
             Promise.resolve({
               status: { version: "1", paused: false, downloadBps: 0 },
-              items: [
-                {
-                  key: "k",
-                  name: "download",
-                  status: "downloading",
-                  sizeBytes: 100,
-                  doneBytes: 50,
-                  speedBps: 0,
-                  etaSeconds: null,
-                  error: "",
-                },
-              ],
+              items: ["k", "l"].map(key => ({
+                key,
+                name: `download ${key}`,
+                status: runs.get(type)?.has(key) ? "downloading" : "paused",
+                sizeBytes: 100,
+                doneBytes: 50,
+                speedBps: 0,
+                etaSeconds: null,
+                error: "",
+              })),
               complete: true,
             }),
           command: cmd => {
             got.push({ type, cmd });
+            if (cmd.kind === "pauseAll") {
+              runs.get(type)?.clear();
+            } else if (cmd.kind === "pause") {
+              runs.get(type)?.delete(cmd.key);
+            }
             return Promise.resolve();
           },
           close: () => Promise.resolve(),
@@ -226,15 +231,12 @@ async function world(): Promise<World> {
   const cards: Card[] = [];
   await dm.loadDevices({ addDevice: card => cards.push(card as Card) });
   need(cards.length > 0, "no program has a card");
-  return { ...one, cards, got };
+  return { ...one, cards, got, runs };
 }
 
 describe("D-08 the card shows, it controls nothing", () => {
-  it("shows on every card the program it belongs to", async () => {
-    const programs = ROWS.map(row => row.name);
-    for (const card of (await world()).cards) {
-      expect(programs, card.id).toContain(card.name);
-    }
+  it("shows a card for every program", async () => {
+    expect((await world()).cards).toHaveLength(ROWS.length);
   });
 
   it("draws no control on any card", async () => {
@@ -266,12 +268,17 @@ describe("D-08 the card shows, it controls nothing", () => {
   });
 
   it("pauses the downloads of every program through its datapoint paused", async () => {
-    const { a, manager, got } = await world();
+    const { a, manager, runs } = await world();
+    const beside = (type: string): unknown => [...runs].filter(([t]) => t !== type).map(([t, keys]) => [t, [...keys]]);
     for (const { id, type } of ROWS) {
       expect(a.objects.get(`dl-manager.0.${id}.paused`)?.type, type).toBe("state");
-      got.length = 0;
+      const others = beside(type);
+      need(runs.get(type)?.size, `nothing loads at ${type}`);
       await manager.onUserWrite(`${id}.paused`, true);
-      expect(got, type).toEqual([{ type, cmd: { kind: "pauseAll" } }]);
+      await settle();
+      // whatever the adapter sends for it: nothing of this program loads any more
+      expect([...(runs.get(type) ?? [])], type).toEqual([]);
+      expect(beside(type), `beside ${type}`).toEqual(others);
     }
   });
 });

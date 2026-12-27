@@ -7,13 +7,16 @@
 // why should I make a decision of its own for one downloader only? what is the general decision for all downloaders" ·
 // 2026-10-22 22:24, on K8 (a new link in a paused program): "k8 is a specific answer, … if at all, such a decision is
 // better placed in the admin, where the user can set this behaviour".
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { parsePrograms } from "../lib/core/config";
 import { ITEM_DATAPOINTS, PROGRAM_DATAPOINTS } from "../lib/core/datapoints";
 import { ProtocolError, RefusedError } from "../lib/core/errors";
-import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib/core/manager";
 import type { Capability, ProgramDriver, ProgramEntry, Status } from "../lib/core/model";
+import type { ProgramStore } from "../lib/core/store";
 import {
   dialogType,
   emptyForm,
@@ -26,6 +29,7 @@ import {
 } from "../lib/dm-forms";
 import { CATALOG, type ProgramInfo } from "../lib/programs/catalog";
 import { findProgram } from "../lib/programs/registry";
+import * as mainModule from "../main";
 
 /**
  * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
@@ -39,10 +43,22 @@ function need(ok: unknown, what: string): asserts ok {
   }
 }
 
-// adapter-core's I18n needs a running adapter; a text is not what this guard checks.
-vi.mock("@iobroker/adapter-core", () => ({
-  I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
-}));
+/** The instance's data folder. */
+const folder = vi.hoisted(() => ({ at: "" }));
+afterAll(() => rmSync(folder.at, { recursive: true, force: true }));
+// The adapter base without js-controller is the fleet's FakeAdapter; a text is not what this guard checks.
+vi.mock("@iobroker/adapter-core", async () => {
+  const { FakeAdapter } = await import("../lib/adapter-fake.js");
+  return {
+    Adapter: class extends FakeAdapter {},
+    getAbsoluteInstanceDataDir: () => folder.at,
+    I18n: {
+      init: () => Promise.resolve(),
+      getTranslatedObject: (key: string) => ({ en: key }),
+      translate: (key: string) => key,
+    },
+  };
+});
 
 /** Every call that reached the program, in order. */
 const program = vi.hoisted(() => ({ sent: [] as string[][] }));
@@ -98,92 +114,24 @@ vi.mock("../lib/programs/downloadstation/client", mocked("DsClient"));
 vi.mock("../lib/programs/nzbvortex/client", mocked("NvClient"));
 vi.mock("../lib/programs/freebox/client", mocked("FbxClient"));
 
-/** The object and state store of an instance, in memory — this guard's own copy (a guard imports no test code). */
-class Memory implements ManagerAdapter {
-  readonly namespace = "dl-manager.0";
-  readonly objects = new Map<string, ioBroker.Object>();
-  readonly states = new Map<string, ioBroker.StateValue>();
-  readonly log = { debug: (): void => undefined, info: (): void => undefined, warn: (): void => undefined };
-  private full(id: string): string {
-    return id.startsWith(`${this.namespace}.`) ? id : `${this.namespace}.${id}`;
-  }
-  extendObject(id: string, obj: ioBroker.PartialObject): Promise<void> {
-    const old = (this.objects.get(this.full(id)) ?? {}) as Record<string, unknown>;
-    const patch = structuredClone(obj) as Record<string, unknown>;
-    this.objects.set(this.full(id), {
-      ...old,
-      ...patch,
-      common: { ...(old.common as object), ...(patch.common as object) },
-      native: { ...(old.native as object), ...(patch.native as object) },
-    } as unknown as ioBroker.Object);
-    return Promise.resolve();
-  }
-  removeObject(id: string): Promise<void> {
-    const full = this.full(id);
-    for (const key of [...this.objects.keys()].filter(k => k === full || k.startsWith(`${full}.`))) {
-      this.objects.delete(key);
-      this.states.delete(key);
-    }
-    return Promise.resolve();
-  }
-  knownObject(id: string): unknown {
-    return this.objects.get(this.full(id));
-  }
-  getForeignObjects(pattern: string, type: ioBroker.ObjectType): Promise<Record<string, ioBroker.Object>> {
-    const start = pattern.replace(/\*$/, "");
-    return Promise.resolve(
-      structuredClone(
-        Object.fromEntries([...this.objects].filter(([id, o]) => id.startsWith(start) && o.type === type)),
-      ),
-    );
-  }
-  knownValue(id: string): ioBroker.StateValue | undefined {
-    return this.states.get(this.full(id));
-  }
-  setState(id: string, state: ioBroker.SettableState): Promise<void> {
-    this.states.set(this.full(id), state.val ?? null);
-    return Promise.resolve();
-  }
-  setStateChanged(id: string, state: ioBroker.SettableState): Promise<void> {
-    return this.setState(id, state);
-  }
-  getForeignObjectAsync(id: string): Promise<ioBroker.Object | null> {
-    return Promise.resolve(structuredClone(this.objects.get(id) ?? null));
-  }
-  setForeignObject(id: string, obj: ioBroker.SettableObject): Promise<void> {
-    this.objects.set(id, structuredClone(obj) as ioBroker.Object);
-    return Promise.resolve();
-  }
-}
-
-/** The instance's program manager on the in-memory store. */
+/** What this guard uses of the running adapter: its tree in memory, its settings, events and timers, its program store. */
 interface Instance {
-  a: Memory;
-  manager: ProgramManager;
-  /** The next polls, run by hand ({@link pollAgain}). */
-  planned: (() => void)[];
+  namespace: string;
+  objects: Map<string, ioBroker.Object>;
+  states: Map<string, { val: ioBroker.StateValue }>;
+  config: Settings;
+  programs: ProgramStore;
+  emit(event: string, ...args: unknown[]): Promise<void>;
+  runTimers(): number;
 }
-
-/**
- * @param find the registry lookup
- * @param opts the settings of the instance that are not the usual ones
- * @returns the instance, nothing started yet
- */
-function instance(find: (type: string) => ProgramEntry | undefined, opts: Partial<ManagerOptions> = {}): Instance {
-  const a = new Memory();
-  const planned: (() => void)[] = [];
-  const manager = new ProgramManager(
-    {
-      adapter: a,
-      timers: { setTimeout: (fn: () => void) => void planned.push(fn), clearTimeout: () => undefined },
-      find,
-      problems: { report: () => undefined, forget: () => undefined },
-      moveDevice: () => Promise.resolve(),
-    },
-    { intervalMs: 10_000, scope: "all", limit: 0, ...opts },
-  );
-  return { a, manager, planned };
-}
+/** The settings of the instance, by their key. */
+type Settings = Record<string, unknown>;
+const { DownloadManagerAdapter } = mainModule as unknown as {
+  DownloadManagerAdapter: new (options: object, find: (type: string) => ProgramEntry | undefined) => Instance;
+};
+const read = (file: string): unknown => JSON.parse(readFileSync(join(process.cwd(), file), "utf8"));
+/** The settings of a new instance. */
+const { native } = read("io-package.json") as { native: Settings };
 
 /** Lets everything under way end. */
 const settle = async (): Promise<void> => {
@@ -194,9 +142,7 @@ const settle = async (): Promise<void> => {
 
 /** @param of an instance whose programs are asked once more */
 async function pollAgain(of: Instance): Promise<void> {
-  for (const poll of of.planned.splice(0)) {
-    poll();
-  }
+  of.runTimers();
   await settle();
 }
 
@@ -1292,6 +1238,7 @@ const INVENTED: ProgramEntry = {
         complete: true,
       }),
     command: cmd => {
+      program.sent.push([JSON.stringify(cmd)]);
       switch (cmd.kind) {
         case "pauseAll":
         case "resumeAll":
@@ -1339,7 +1286,9 @@ const CASES: readonly Case[] = [
 ];
 
 /** One program under the adapter's manager. */
-interface Program extends Instance {
+interface Program {
+  /** The adapter it runs in. */
+  a: Instance;
   /** The program's device. */
   device: string;
   /** What its driver can do. */
@@ -1349,20 +1298,20 @@ interface Program extends Instance {
 }
 
 /**
- * Starts the adapter's manager with one program, its own driver behind it.
+ * Starts the adapter with one program, its own driver behind it.
  *
  * @param c the program
  * @param situations what its downloads are doing — keys and names 1, 2, 3 …
- * @param opts the instance's settings
+ * @param settings the instance's settings that are not a new instance's
  * @returns the program
  */
-async function open(c: Case, situations: readonly Situation[], opts: Partial<ManagerOptions> = {}): Promise<Program> {
+async function open(c: Case, situations: readonly Situation[], settings: Settings = {}): Promise<Program> {
   world.set(...situations);
   world.qbVersion = c.qbVersion ?? "v5.3.1";
   const refused: string[] = [];
   program.sent.length = 0;
   let can: ReadonlySet<Capability> = new Set();
-  const one = instance(type => {
+  const a = new DownloadManagerAdapter({}, type => {
     const entry = type === INVENTED.type ? INVENTED : findProgram(type);
     return (
       entry && {
@@ -1387,10 +1336,15 @@ async function open(c: Case, situations: readonly Situation[], opts: Partial<Man
         },
       }
     );
-  }, opts);
-  await one.manager.start([c.row]);
+  });
+  folder.at ||= mkdtempSync(join(tmpdir(), "dl-manager-d13-"));
+  a.config = { ...structuredClone(native), ...settings };
+  await a.programs.write([{ ...c.row, idScheme: 3 }]);
+  await a.emit("ready");
   await settle();
-  return { ...one, device: `${one.a.namespace}.${String(c.row.id)}`, can, refused };
+  // the first query may come only after the first interval
+  await pollAgain(a);
+  return { a, device: `${a.namespace}.${String(c.row.id)}`, can, refused };
 }
 
 /**
@@ -1411,9 +1365,9 @@ const channelOf = (p: Program, name: string): string | undefined =>
  * @param value the value
  */
 async function write(p: Program, id: string, value: ioBroker.StateValue): Promise<void> {
-  await p.manager.onUserWrite(id.slice(`${p.a.namespace}.`.length), value);
+  await p.a.emit("stateChange", id, { val: value, ack: false });
   await settle();
-  await pollAgain(p);
+  await pollAgain(p.a);
 }
 
 /** What the user sees of a program: whether it is paused, and the status of each download it lists. */
@@ -1428,11 +1382,11 @@ function seen(p: Program): Seen {
     ([id]) => id.startsWith(`${p.device}.downloads.`) && id.endsWith(".status"),
   );
   return {
-    paused: p.a.states.get(`${p.device}.paused`),
+    paused: p.a.states.get(`${p.device}.paused`)?.val,
     ...Object.fromEntries(
       downloads.map(([id]) => {
         const channel = p.a.objects.get(id.slice(0, -".status".length));
-        return [channel?.common.name as string, p.a.states.get(id)];
+        return [channel?.common.name as string, p.a.states.get(id)?.val];
       }),
     ),
   };
@@ -1446,7 +1400,7 @@ function seen(p: Program): Seen {
 async function pressAll(p: Program): Promise<void> {
   for (const [id, o] of [...p.a.objects]) {
     if (id.startsWith(`${p.device}.`) && o.type === "state" && o.common.write && o.common.type === "boolean") {
-      await p.manager.onUserWrite(id.slice(`${p.a.namespace}.`.length), true);
+      await p.a.emit("stateChange", id, { val: true, ack: false });
       await settle();
     }
   }
@@ -1458,7 +1412,7 @@ async function pressAll(p: Program): Promise<void> {
  */
 const everything = (p: Program): unknown[] => [
   Object.fromEntries(p.a.objects),
-  Object.fromEntries(p.a.states),
+  Object.fromEntries([...p.a.states].map(([id, { val }]) => [id, val])),
   structuredClone(program.sent),
 ];
 
@@ -1489,6 +1443,84 @@ class Same {
       "something is offered by fewer than two programs",
     );
   }
+}
+
+/** A field of the settings page. */
+interface Item {
+  type: string;
+  hidden?: unknown;
+  options?: { value: unknown }[];
+  min?: number;
+  max?: number;
+}
+
+/**
+ * @param now the value of a new instance
+ * @param item the setting's field on the settings page, if it has one
+ * @returns the other values the user can give it
+ */
+function otherValues(now: unknown, item: Item | undefined): unknown[] {
+  if (typeof now === "number" || item?.type === "number") {
+    const [min, max] = [item?.min ?? 0, item?.max ?? 1000];
+    return [min, min + 1, max].filter(v => v !== now);
+  }
+  if (item?.options) {
+    return item.options.map(o => o.value).filter(v => v !== now);
+  }
+  return typeof now === "string" ? [`1${now}`] : item === undefined || item.type === "checkbox" ? [now !== true] : [];
+}
+
+/** Something the user does at a program, by the datapoints it takes. */
+interface Deed {
+  name: string;
+  downloads: Situation[];
+  /** The datapoints written one after the other — below the program, or below its download 2 — and the value. */
+  writes: [string, ioBroker.StateValue][];
+}
+const DEEDS: readonly Deed[] = [
+  { name: "nothing", downloads: ["loading", "finished"], writes: [] },
+  {
+    name: "pause and resume all",
+    downloads: ["loading", "finished"],
+    writes: [
+      ["paused", true],
+      ["paused", false],
+    ],
+  },
+  { name: "pause one", downloads: ["finished", "loading"], writes: [["2.paused", true]] },
+  { name: "remove one", downloads: ["loading", "finished"], writes: [["2.remove", true]] },
+  {
+    name: "add a link while paused",
+    downloads: [],
+    writes: [
+      ["paused", true],
+      ["add", "http://192.0.2.9/file"],
+    ],
+  },
+];
+const known = new Map<string, { seen: Seen; sent: string[][] } | undefined>();
+
+/**
+ * @param c a program
+ * @param deed what the user does there
+ * @param settings the instance's settings that are not a new instance's
+ * @returns what the user sees and what reached the program, undefined where the program does not offer it
+ */
+async function done(c: Case, deed: Deed, settings: Settings): Promise<{ seen: Seen; sent: string[][] } | undefined> {
+  const id = JSON.stringify([c.name, deed.name, settings]);
+  if (!known.has(id)) {
+    const p = await open(c, deed.downloads, settings);
+    let offered = true;
+    for (const [where, value] of deed.writes) {
+      const at = where.startsWith("2.") ? `${channelOf(p, "2")}${where.slice(1)}` : `${p.device}.${where}`;
+      offered &&= p.a.objects.has(at);
+      if (offered) {
+        await write(p, at, value);
+      }
+    }
+    known.set(id, offered ? { seen: seen(p), sent: structuredClone(program.sent) } : undefined);
+  }
+  return known.get(id);
 }
 
 describe("D-13 what the user does has the same result at every program", () => {
@@ -1626,19 +1658,33 @@ describe("D-13 what the user does has the same result at every program", () => {
     }
   });
 
-  it("gives every program the same choice for a link added during the pause: the same answer has the same result", async () => {
-    const same = new Same();
-    for (const c of CASES) {
-      for (const addResumes of [false, true]) {
-        const p = await open(c, [], { addResumes });
-        if (!p.a.objects.has(`${p.device}.paused`) || !p.a.objects.has(`${p.device}.add`)) {
-          continue;
+  const { items } = read("admin/jsonConfig.json") as { items: Record<string, Item> };
+  const settings = [...new Set([...Object.keys(native), ...Object.keys(items), "addResumes"])].flatMap(key =>
+    otherValues(native[key], items[key]).map(value => ({ key, value })),
+  );
+  it.each(settings)(
+    "offers the setting $key on the settings page if it changes what the downloads do, and it works at no program alone: $value",
+    async ({ key, value }) => {
+      const same = new Same();
+      let works = false;
+      for (const c of CASES) {
+        for (const deed of DEEDS) {
+          const before = await done(c, deed, {});
+          const after = await done(c, deed, { [key]: value });
+          // what a program cannot do as the setting says it does not offer
+          if (before && after) {
+            const effect = !isDeepStrictEqual(before, after);
+            works ||= effect;
+            same.check(c.name, `${key} ${String(value)}: it changes "${deed.name}"`, effect);
+            same.check(c.name, `${key} ${String(value)}: what the user sees after "${deed.name}"`, after.seen);
+          }
         }
-        await write(p, `${p.device}.paused`, true);
-        await write(p, `${p.device}.add`, "http://192.0.2.9/file");
-        same.check(c.name, `a new link resumes the program: ${String(addResumes)}`, seen(p));
       }
-    }
-    same.end();
-  });
+      same.end();
+      if (works) {
+        const item = items[key];
+        expect(item && item.hidden !== true && item.hidden !== "true", `${key} stands on the page`).toBe(true);
+      }
+    },
+  );
 });

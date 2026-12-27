@@ -993,6 +993,17 @@ describe("ProgramManager — user writes", () => {
     expect(w.a.states.get(`${NS}.qbittorrent-nas.paused`)?.ack).toBe(false);
   });
 
+  it("sends the pause of a whole program as one command, and its end as one", async () => {
+    const w = world({ h1: { snapshot: snap(0, [item("a", "downloading"), item("b", "downloading")]) } });
+    const m = w.manager();
+    await m.start([row("qbittorrent", "nas", "h1")]);
+    await flush();
+    await m.onUserWrite("qbittorrent-nas.paused", true);
+    expect(w.drivers[0].commands).toEqual([{ kind: "pauseAll" }]);
+    await m.onUserWrite("qbittorrent-nas.paused", false);
+    expect(w.drivers[0].commands).toEqual([{ kind: "pauseAll" }, { kind: "resumeAll" }]);
+  });
+
   it("empties add after sending it, and never logs a secret of the link", async () => {
     const w = world({ h1: { snapshot: snap(0) } });
     const m = w.manager();

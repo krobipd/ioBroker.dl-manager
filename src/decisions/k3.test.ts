@@ -4,9 +4,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib/core/manager";
 import type { ProgramEntry } from "../lib/core/model";
+import type * as statusModule from "../lib/core/status";
 import type { ProgramType } from "../lib/programs/catalog";
 import { findProgram } from "../lib/programs/registry";
-import { mapRtStatus } from "../lib/programs/rtorrent/map";
 
 /**
  * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
@@ -24,6 +24,22 @@ function need(ok: unknown, what: string): asserts ok {
 vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
 }));
+
+/**
+ * rTorrent forms its raw status from flags of 0 and 1, so no answer of today carries an unknown one. While `on` holds, the
+ * raw status it formed counts as one no table knows; `raw` is that status.
+ */
+const unlisted = vi.hoisted(() => ({ on: false, raw: "" }));
+vi.mock("../lib/core/status", async original => {
+  const real = await original<typeof statusModule>();
+  return {
+    ...real,
+    statusFrom: (...[table, raw, ...rest]: Parameters<typeof real.statusFrom>) => {
+      unlisted.raw = raw;
+      return real.statusFrom(unlisted.on ? new Map() : table, raw, ...rest);
+    },
+  };
+});
 
 type Row = Record<string, unknown>;
 /** What the program behind the clients below answers. */
@@ -541,9 +557,15 @@ describe("K3 an unknown raw status becomes queued, with a debug line", () => {
     }
   });
 
-  it("does the same with a state rTorrent's flags do not form today", () => {
-    const lines: string[] = [];
-    expect(mapRtStatus("brandnew:left", m => lines.push(m))).toBe("queued");
-    expect(lines.join("\n")).toContain("brandnew:left");
+  it("does the same at rTorrent with a state its flags do not form today", async () => {
+    unlisted.on = true;
+    try {
+      const { shown, log } = await asked("rtorrent", [{ state: 1, active: 1, down: 10 }]);
+      need(unlisted.raw, "rTorrent forms no raw status");
+      expect(shown).toEqual([{ status: "queued", error: "" }]);
+      expect(log.filter(l => l.startsWith("debug: ")).join("\n")).toContain(unlisted.raw);
+    } finally {
+      unlisted.on = false;
+    }
   });
 });

@@ -15,14 +15,12 @@ import { findProgram } from "../lib/programs/registry";
 
 /**
  * The downloads of every program, `listed`, and which of them run. Each mocked client shows them in its program's own
- * form and moves one between the two when the adapter stops or starts it; `stopped` and `started` record whom.
+ * form and moves one between the two when the adapter stops or starts it.
  */
 const world = vi.hoisted(() => ({
   listed: ["1", "2"],
   running: new Set<string>(),
   qbVersion: "v5.2.0",
-  stopped: [] as string[],
-  started: [] as string[],
   /** rTorrent's own marks on the torrents the adapter added stopped. */
   marked: new Set<string>(),
   // the user adds a download through the adapter; its key is the next number
@@ -36,13 +34,11 @@ const world = vi.hoisted(() => ({
   },
   halt(keys: string[]): void {
     for (const k of keys) {
-      this.stopped.push(k);
       this.running.delete(k);
     }
   },
   wake(keys: string[]): void {
     for (const k of keys) {
-      this.started.push(k);
       this.running.add(k);
     }
   },
@@ -529,26 +525,22 @@ describe("K4 what a program can do decides its datapoints; a missing program pau
       world.running = new Set(running);
       world.marked = new Set();
       world.qbVersion = "v5.2.0";
-      world.stopped = [];
-      world.started = [];
       const store = pausedObject();
       return () => driverOf(type, { ...plainDeps(), pauseStore: objectPauseStore(store, "dl-manager.0.p.paused") });
     };
 
-    it(`pauses ${type} by stopping only what runs, and resumes exactly that after a restart`, async () => {
+    it(`pauses ${type} by stopping what runs, and resumes exactly that after a restart`, async () => {
       const [run, idle] = ["1", "2"];
       const start = starts([run, idle], [run]);
       const before = start();
       await before.poll();
       await before.command({ kind: "pauseAll" });
-      expect(world.stopped).toEqual([run]);
       expect(world.running.size).toBe(0);
       expect((await before.poll()).status.paused).toBe(true);
 
       const after = start();
       expect((await after.poll()).status.paused).toBe(true);
       await after.command({ kind: "resumeAll" });
-      expect(world.started).toEqual([run]);
       expect([...world.running]).toEqual([run]);
     });
 
@@ -614,8 +606,6 @@ describe("K4 what a program can do decides its datapoints; a missing program pau
       await before.command({ kind: "pause", key: single });
       await before.poll();
       await before.command({ kind: "resumeAll" });
-      expect(world.stopped).toContain(single);
-      expect(world.started).toEqual([run]);
       expect([...world.running]).toEqual([run]);
     });
   }

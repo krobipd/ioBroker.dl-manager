@@ -404,10 +404,11 @@ const settle = async (): Promise<void> => {
 };
 
 /**
- * Sets a program up in the adapter's manager and asks it twice, while it goes on loading.
+ * Sets a program up in the adapter's manager and asks it several times, while it goes on loading.
  *
  * @param type the program
- * @returns the devices in the tree, and whether the program loads its download itself: more of it is there each time
+ * @returns the devices in the tree, and whether the program loads its download itself: it tells a speed,
+ *   or how much is there or how far it is changes meanwhile
  */
 async function run(type: string): Promise<{ devices: string[]; loads: boolean }> {
   const a = new Memory();
@@ -426,19 +427,26 @@ async function run(type: string): Promise<{ devices: string[]; loads: boolean }>
     },
     { intervalMs: 10_000, scope: "all", limit: 0 },
   );
-  const there = (): number =>
-    Number([...a.states].find(([id]) => id.includes(".downloads.") && id.endsWith(".downloaded"))?.[1] ?? 0);
-  loaded = SIZE / 4;
+  const told = { speed: new Set<number>(), downloaded: new Set<number>(), progress: new Set<number>() };
+  loaded = SIZE / 8;
   await manager.start([{ id: `${type}-nas`, type, name: type, host: "nas" }]);
   await settle();
-  const before = there();
-  loaded = SIZE / 2;
-  for (const poll of planned.splice(0)) {
-    poll();
+  for (let asked = 2; asked <= 6; asked++) {
+    loaded = (asked * SIZE) / 8;
+    for (const poll of planned.splice(0)) {
+      poll();
+    }
+    await settle();
+    for (const [id, value] of a.states) {
+      const what = id.slice(id.lastIndexOf(".") + 1);
+      if (id.includes(".downloads.") && what in told && typeof value === "number") {
+        told[what as keyof typeof told].add(value);
+      }
+    }
   }
-  await settle();
   const devices = [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
-  return { devices, loads: before > 0 && there() > before };
+  const loads = [...told.speed].some(v => v > 0) || told.downloaded.size > 1 || told.progress.size > 1;
+  return { devices, loads };
 }
 
 /** @returns every program type a choice in the admin stores */

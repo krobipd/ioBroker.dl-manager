@@ -2,116 +2,62 @@
 // channel `last` of their own, below every program and below the summary: last.finished, last.finishedTime, last.failed,
 // last.failedTime. krobi 2026-09-29 22:46: "maybe put all these lasterror, lastfinish etc. into a subcategory" · 22:49 on
 // the tree before/after: "about the tree, it is good like this".
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib/core/manager";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DownloadItem, ProgramDriver, ProgramEntry, Status } from "../lib/core/model";
+import type { ProgramStore } from "../lib/core/store";
 import { CATALOG } from "../lib/programs/catalog";
+import * as mainModule from "../main";
 
-// adapter-core's I18n needs a running adapter; a text is not what this guard checks.
-vi.mock("@iobroker/adapter-core", () => ({
-  I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
-}));
+/**
+ * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
+ *
+ * @param ok what has to hold for the guard to run
+ * @param what what is missing otherwise
+ */
+function need(ok: unknown, what: string): asserts ok {
+  if (!ok) {
+    throw new Error(`the guard cannot run: ${what}`);
+  }
+}
+
+/** The instance's data folder. */
+const folder = vi.hoisted(() => ({ at: "" }));
+// The adapter base without js-controller is the fleet's FakeAdapter; a text is not what this guard checks.
+vi.mock("@iobroker/adapter-core", async () => {
+  const { FakeAdapter } = await import("../lib/adapter-fake.js");
+  return {
+    Adapter: class extends FakeAdapter {},
+    getAbsoluteInstanceDataDir: () => folder.at,
+    I18n: {
+      init: () => Promise.resolve(),
+      getTranslatedObject: (key: string) => ({ en: key }),
+      translate: (key: string) => key,
+    },
+  };
+});
+
+/** What this guard uses of the running adapter: its tree in memory, its events and timers, and its program store. */
+interface Running {
+  objects: Map<string, { type?: unknown }>;
+  states: Map<string, { val: unknown }>;
+  config: Record<string, unknown>;
+  programs: ProgramStore;
+  emit(event: string): Promise<void>;
+  runTimers(): number;
+}
+const { DownloadManagerAdapter } = mainModule as unknown as {
+  DownloadManagerAdapter: new (options: object, find: (type: string) => ProgramEntry) => Running;
+};
+const manifest = JSON.parse(readFileSync(join(process.cwd(), "io-package.json"), "utf8")) as {
+  native: Record<string, unknown>;
+  instanceObjects: { _id: string; type: string }[];
+};
 
 /** The four values: last finished, when, last failed, when. */
 const LAST = ["finished", "finishedTime", "failed", "failedTime"];
-
-/** The object and state store of an instance, in memory — this guard's own copy (a guard imports no test code). */
-class Memory implements ManagerAdapter {
-  readonly namespace = "dl-manager.0";
-  readonly objects = new Map<string, ioBroker.Object>();
-  readonly states = new Map<string, ioBroker.StateValue>();
-  /** Every log line, `<level>: <text>`. */
-  readonly lines: string[] = [];
-  readonly log = {
-    debug: (m: string): void => void this.lines.push(`debug: ${m}`),
-    info: (m: string): void => void this.lines.push(`info: ${m}`),
-    warn: (m: string): void => void this.lines.push(`warn: ${m}`),
-  };
-  private full(id: string): string {
-    return id.startsWith(`${this.namespace}.`) ? id : `${this.namespace}.${id}`;
-  }
-  extendObject(id: string, obj: ioBroker.PartialObject): Promise<void> {
-    const old = (this.objects.get(this.full(id)) ?? {}) as Record<string, unknown>;
-    const patch = structuredClone(obj) as Record<string, unknown>;
-    this.objects.set(this.full(id), {
-      ...old,
-      ...patch,
-      common: { ...(old.common as object), ...(patch.common as object) },
-      native: { ...(old.native as object), ...(patch.native as object) },
-    } as unknown as ioBroker.Object);
-    return Promise.resolve();
-  }
-  removeObject(id: string): Promise<void> {
-    const full = this.full(id);
-    for (const key of [...this.objects.keys()].filter(k => k === full || k.startsWith(`${full}.`))) {
-      this.objects.delete(key);
-      this.states.delete(key);
-    }
-    return Promise.resolve();
-  }
-  knownObject(id: string): unknown {
-    return this.objects.get(this.full(id));
-  }
-  getForeignObjects(pattern: string, type: ioBroker.ObjectType): Promise<Record<string, ioBroker.Object>> {
-    const start = pattern.replace(/\*$/, "");
-    return Promise.resolve(
-      structuredClone(
-        Object.fromEntries([...this.objects].filter(([id, o]) => id.startsWith(start) && o.type === type)),
-      ),
-    );
-  }
-  knownValue(id: string): ioBroker.StateValue | undefined {
-    return this.states.get(this.full(id));
-  }
-  setState(id: string, state: ioBroker.SettableState): Promise<void> {
-    this.states.set(this.full(id), state.val ?? null);
-    return Promise.resolve();
-  }
-  setStateChanged(id: string, state: ioBroker.SettableState): Promise<void> {
-    return this.setState(id, state);
-  }
-  getForeignObjectAsync(id: string): Promise<ioBroker.Object | null> {
-    return Promise.resolve(structuredClone(this.objects.get(id) ?? null));
-  }
-  setForeignObject(id: string, obj: ioBroker.SettableObject): Promise<void> {
-    this.objects.set(id, structuredClone(obj) as ioBroker.Object);
-    return Promise.resolve();
-  }
-}
-
-/** The instance's program manager on the in-memory store. */
-interface Instance {
-  a: Memory;
-  manager: ProgramManager;
-  /** The next polls, run by hand ({@link pollAgain}). */
-  planned: (() => void)[];
-  /** Every problem reported to the user, title and action. */
-  problems: string[];
-}
-
-/**
- * @param find the registry lookup
- * @param opts the settings of the instance that are not the usual ones
- * @returns the instance, nothing started yet
- */
-function instance(find: (type: string) => ProgramEntry | undefined, opts: Partial<ManagerOptions> = {}): Instance {
-  const a = new Memory();
-  const planned: (() => void)[] = [];
-  const problems: string[] = [];
-  const manager = new ProgramManager(
-    {
-      adapter: a,
-      timers: { setTimeout: (fn: () => void) => void planned.push(fn), clearTimeout: () => undefined },
-      find,
-      problems: { report: (_key, title, action) => void problems.push(`${title} ${action}`), forget: () => undefined },
-      moveDevice: () => Promise.resolve(),
-    },
-    { intervalMs: 10_000, scope: "all", limit: 0, ...opts },
-  );
-  return { a, manager, planned, problems };
-}
 
 /** Lets everything under way end. */
 const settle = async (): Promise<void> => {
@@ -119,14 +65,6 @@ const settle = async (): Promise<void> => {
     await new Promise(resolve => setImmediate(resolve));
   }
 };
-
-/** @param of an instance whose programs are asked once more */
-async function pollAgain(of: Instance): Promise<void> {
-  for (const poll of of.planned.splice(0)) {
-    poll();
-  }
-  await settle();
-}
 
 const item = (name: string, status: Status): DownloadItem => ({
   key: name,
@@ -141,13 +79,13 @@ const item = (name: string, status: Status): DownloadItem => ({
 });
 
 /**
- * Runs every program of the catalog: at each of them one download finishes and one fails.
+ * Starts the adapter with every program of the catalog: at each of them one download finishes and one fails.
  *
- * @returns the instance's tree afterwards
+ * @returns the adapter afterwards
  */
-async function ended(): Promise<Memory> {
+async function ended(): Promise<Running> {
   const now: { good: Status; bad: Status } = { good: "downloading", bad: "downloading" };
-  const one = instance(type => ({
+  const a = new DownloadManagerAdapter({}, type => ({
     type,
     needs: [],
     create: (): ProgramDriver => ({
@@ -164,41 +102,58 @@ async function ended(): Promise<Memory> {
       close: () => Promise.resolve(),
     }),
   }));
-  await one.manager.start(CATALOG.map(({ type }) => ({ id: `${type}-nas`, type, name: type, host: type })));
+  a.config = structuredClone(manifest.native);
+  // js-controller creates the manifest's objects before the adapter starts
+  for (const object of manifest.instanceObjects) {
+    a.objects.set(`dl-manager.0.${object._id}`, structuredClone(object));
+  }
+  await a.programs.write(CATALOG.map(({ type }) => ({ id: `${type}-nas`, type, name: type, host: type, idScheme: 3 })));
+  await a.emit("ready");
+  await settle();
+  // the first query may come only after the first interval
+  a.runTimers();
   await settle();
   Object.assign(now, { good: "completed", bad: "failed" });
-  await pollAgain(one);
-  return one.a;
+  for (let asked = 0; asked < 3; asked++) {
+    a.runTimers();
+    await settle();
+  }
+  return a;
 }
-const devices = CATALOG.map(({ type }) => `dl-manager.0.${type}-nas`);
 
 describe("D-09 the last values stand in the channel last", () => {
-  it("has the channel with the four values below every program", async () => {
-    const a = await ended();
-    for (const device of devices) {
-      expect(a.objects.get(`${device}.last`)?.type, device).toBe("channel");
-      for (const id of LAST) {
-        expect(a.objects.get(`${device}.last.${id}`)?.type, `${device} ${id}`).toBe("state");
-      }
+  let a: Running;
+  /** Below what the channel stands: every program's device. */
+  let devices: string[];
+
+  beforeAll(async () => {
+    folder.at = mkdtempSync(join(tmpdir(), "dl-manager-d09-"));
+    a = await ended();
+    devices = [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
+    need(devices.length === CATALOG.length, `${devices.length} devices for ${CATALOG.length} programs`);
+  });
+  afterAll(() => rmSync(folder.at, { recursive: true, force: true }));
+
+  /** @param base what the channel stands below */
+  const hasLast = (base: string): void => {
+    expect(a.objects.get(`${base}.last`)?.type, base).toBe("channel");
+    for (const id of LAST) {
+      expect(a.objects.get(`${base}.last.${id}`)?.type, `${base} ${id}`).toBe("state");
     }
+  };
+
+  it("has the channel with the four values below every program", () => {
+    devices.forEach(hasLast);
   });
 
   it("has the channel with the four values below the summary", () => {
-    const { instanceObjects } = JSON.parse(readFileSync(join(process.cwd(), "io-package.json"), "utf8")) as {
-      instanceObjects: { _id: string; type: string }[];
-    };
-    const type = (id: string): string | undefined => instanceObjects.find(o => o._id === id)?.type;
-    expect(type("summary.last")).toBe("channel");
-    for (const id of LAST) {
-      expect(type(`summary.last.${id}`), id).toBe("state");
-    }
+    hasLast("dl-manager.0.summary");
   });
 
-  it("writes the values there, below every program and below the summary", async () => {
-    const a = await ended();
+  it("writes the values there, below every program and below the summary", () => {
     for (const base of [...devices, "dl-manager.0.summary"]) {
       for (const id of LAST) {
-        expect(a.states.get(`${base}.last.${id}`) ?? null, `${base} ${id}`).not.toBeNull();
+        expect(a.states.get(`${base}.last.${id}`)?.val ?? null, `${base} ${id}`).not.toBeNull();
       }
     }
   });

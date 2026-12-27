@@ -177,12 +177,6 @@ async function rejected(): Promise<World> {
   return { ...one, asked, push };
 }
 
-/**
- * @param of an instance
- * @returns every warning its user got, from the log and from the problem reports
- */
-const warnings = (of: Instance): string[] => [...of.a.lines.filter(l => l.startsWith("warn: ")), ...of.problems];
-
 describe("K5 after a rejected login the program is not asked again until its card changes", () => {
   it("asks the program no more, whatever timer runs out and whatever the adapter takes over", async () => {
     const world = await rejected();
@@ -208,8 +202,18 @@ describe("K5 after a rejected login the program is not asked again until its car
     for (let i = 0; i < 3; i++) {
       await pollAgain(world);
     }
-    expect(warnings(world)).toHaveLength(1);
-    expect(warnings(world)[0]).toContain(ROW.id);
+    // the same warning may reach the user on both ways, the log and a problem report — on each only once
+    const inLog = world.a.lines.filter(l => l.startsWith("warn: "));
+    expect(inLog.length, "in the log").toBeLessThanOrEqual(1);
+    expect(world.problems.length, "as a problem").toBeLessThanOrEqual(1);
+    const all = [...inLog, ...world.problems];
+    expect(all.length, "a warning").toBeGreaterThan(0);
+    for (const warning of all) {
+      expect(
+        [ROW.id, ROW.name].filter(card => warning.includes(card)),
+        warning,
+      ).not.toEqual([]);
+    }
   });
 
   it("asks it again once the user changed its card", async () => {

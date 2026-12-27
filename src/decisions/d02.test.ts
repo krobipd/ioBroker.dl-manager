@@ -118,27 +118,43 @@ const settle = async (): Promise<void> => {
   }
 };
 
-/** The two downloads every program lists. */
-const NAMES = ["first film", "second film"];
-const ITEMS: readonly DownloadItem[] = NAMES.map((name, i) => ({
-  key: `k${i}`,
-  name,
+/**
+ * @param n the n-th download of a program
+ * @returns it, loading
+ */
+const download = (n: number): DownloadItem => ({
+  key: `k${n}`,
+  name: `film ${n}`,
   status: "downloading",
   sizeBytes: 200,
   doneBytes: 50,
   speedBps: 1_000_000,
   etaSeconds: 60,
   error: "",
-}));
+});
+
+/** One instance with every program of the catalog. */
+interface All {
+  a: Memory;
+  /** The programs that were asked. */
+  asked: Set<string>;
+  /**
+   * Lets a program list one download more.
+   *
+   * @returns the objects that came with it
+   */
+  more(type: string): Promise<[string, ioBroker.Object][]>;
+}
 
 /**
- * Starts one instance with every program of the catalog — the driver behind each is a stand-in.
+ * Starts one instance with every program of the catalog — the driver behind each is a stand-in that lists nothing yet.
  *
- * @returns the instance's tree and the programs that were asked
+ * @returns the instance
  */
-async function oneInstance(): Promise<{ a: Memory; asked: Set<string> }> {
+async function oneInstance(): Promise<All> {
   const asked = new Set<string>();
-  const { a, manager } = instance(type => ({
+  const lists = new Map<string, DownloadItem[]>(CATALOG.map(({ type }) => [type, []]));
+  const one = instance(type => ({
     type,
     needs: [],
     create: (): ProgramDriver => ({
@@ -149,7 +165,7 @@ async function oneInstance(): Promise<{ a: Memory; asked: Set<string> }> {
         asked.add(type);
         return Promise.resolve({
           status: { version: "1", paused: false, downloadBps: 0 },
-          items: [...ITEMS],
+          items: structuredClone(lists.get(type) ?? []),
           complete: true,
         });
       },
@@ -157,56 +173,67 @@ async function oneInstance(): Promise<{ a: Memory; asked: Set<string> }> {
       close: () => Promise.resolve(),
     }),
   }));
-  await manager.start(
+  await one.manager.start(
     CATALOG.map(({ type }) => ({ id: `${type}-nas`, type, name: type, host: `${type}.example`, username: "user" })),
   );
-  await settle();
-  return { a, asked };
+  const pollAgain = async (): Promise<void> => {
+    await settle();
+    one.planned.splice(0).forEach(poll => poll());
+    await settle();
+  };
+  await pollAgain();
+  return {
+    a: one.a,
+    asked,
+    more: async type => {
+      const before = new Set(one.a.objects.keys());
+      lists.get(type)?.push(download(lists.get(type)?.length ?? 0));
+      await pollAgain();
+      return [...one.a.objects].filter(([id]) => !before.has(id));
+    },
+  };
 }
 
-/** Every program's device, where its row puts it. */
-const DEVICES = CATALOG.map(({ type }) => `dl-manager.0.${type}-nas`);
-
 /**
- * @param a the instance's tree
- * @param device a program's device
- * @param name a download of the program
- * @returns the object that carries the download's name, with its id
+ * @param came the objects that came with a download
+ * @returns the id of its channel — the outermost one, undefined when none came
  */
-const downloadOf = (a: Memory, device: string, name: string): [string, ioBroker.Object] | undefined =>
-  [...a.objects].find(([id, o]) => id.startsWith(`${device}.`) && o.common.name === name);
+const channelOf = (came: [string, ioBroker.Object][]): string | undefined =>
+  came
+    .filter(([, o]) => o.type === "channel")
+    .map(([id]) => id)
+    .sort((x, y) => x.length - y.length)[0];
 
 describe("D-02 all programs in one instance, every download a channel of single datapoints", () => {
   it("runs every program in the one instance, each one a device", async () => {
     const { a, asked } = await oneInstance();
     expect([...asked].sort()).toEqual(CATALOG.map(p => p.type).sort());
-    for (const device of DEVICES) {
-      expect(a.objects.get(device)?.type, device).toBe("device");
-    }
+    const devices = [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
+    expect(devices).toHaveLength(CATALOG.length);
+    expect(devices.filter(id => !id.startsWith("dl-manager.0."))).toEqual([]);
   });
 
   it("gives every download a channel of its own instead of a JSON list", async () => {
-    const { a } = await oneInstance();
-    for (const device of DEVICES) {
-      for (const name of NAMES) {
-        expect(downloadOf(a, device, name)?.[1].type, `${device}, ${name}`).toBe("channel");
+    const all = await oneInstance();
+    for (const { type } of CATALOG) {
+      // two downloads one after the other: with each one a channel comes
+      for (const which of ["first", "second"]) {
+        expect(channelOf(await all.more(type)), `${type}, its ${which} download`).toBeDefined();
       }
     }
   });
 
   it("shows a download in typed single datapoints", async () => {
-    const { a } = await oneInstance();
-    for (const device of DEVICES) {
-      for (const name of NAMES) {
-        const download = downloadOf(a, device, name)?.[0] ?? `${device}, no ${name}`;
-        for (const dp of ["status", "progress", "speed"]) {
-          const id = `${download}.${dp}`;
-          const obj = a.objects.get(id) as ioBroker.StateObject | undefined;
-          expect(obj?.type, id).toBe("state");
-          // a single value: of the type the datapoint names
-          expect(["string", "number", "boolean"], id).toContain(obj?.common.type);
-          expect(typeof a.states.get(id), id).toBe(obj?.common.type);
-        }
+    const all = await oneInstance();
+    for (const { type } of CATALOG) {
+      const came = await all.more(type);
+      for (const dp of ["status", "progress", "speed"]) {
+        const [id, obj] = came.find(([own, o]) => o.type === "state" && own.endsWith(`.${dp}`)) ?? [];
+        expect(id, `${type}: ${dp} of the download`).toBeDefined();
+        // a single value: of the type the datapoint names
+        const named = (obj as ioBroker.StateObject).common.type;
+        expect(["string", "number", "boolean"], id).toContain(named);
+        expect(typeof all.a.states.get(id ?? ""), id).toBe(named);
       }
     }
   });

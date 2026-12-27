@@ -256,11 +256,14 @@ describe("D-06 scope and number per program decide which downloads stand in the 
 
   it("offers the scopes all, without finished and only unfinished", async () => {
     expect((page.treeScope.options as { value: string }[]).map(o => o.value).sort()).toEqual([...SCOPES].sort());
-    const lists = { a: [item("run", "downloading"), item("wait", "queued"), item("done", "completed")] };
+    const lists = {
+      a: [item("run", "downloading"), item("wait", "queued"), item("seed", "seeding"), item("done", "completed")],
+    };
     const shown = async (scope: (typeof SCOPES)[number]): Promise<unknown[]> =>
       inTree((await asked(lists, { scope })).a.objects, "qbittorrent-a");
-    expect(await shown("all")).toEqual(["done", "run", "wait"]);
-    expect(await shown("withoutCompleted")).toEqual(["run", "wait"]);
+    expect(await shown("all")).toEqual(["done", "run", "seed", "wait"]);
+    // a seeding download is not finished yet — it still works —, and nothing is left to load of it
+    expect(await shown("withoutCompleted")).toEqual(["run", "seed", "wait"]);
     expect(await shown("unfinished")).toEqual(["run", "wait"]);
   });
 
@@ -358,7 +361,8 @@ describe("D-06 scope and number per program decide which downloads stand in the 
   /**
    * @param lists what every program lists, by its host
    * @param limit the number per program
-   * @returns the warnings of a start and two more polls, without those of the same programs with 200 downloads each
+   * @returns the warnings of a start and two more polls, without those of the same programs at the same number with 200
+   *   downloads each — what the log says about the number itself is none of this rule
    */
   const warnings = async (lists: Record<string, DownloadItem[]>, limit: number): Promise<number> => {
     const count = async (of: Record<string, DownloadItem[]>, n: number): Promise<number> => {
@@ -368,7 +372,7 @@ describe("D-06 scope and number per program decide which downloads stand in the 
       return one.a.lines.filter(l => l.startsWith("warn: ")).length;
     };
     const few = Object.fromEntries(Object.keys(lists).map(host => [host, many(200)]));
-    return (await count(lists, limit)) - (await count(few, 0));
+    return (await count(lists, limit)) - (await count(few, limit));
   };
 
   it("warns in the log once per start when a program shows more than 200 downloads in the tree", async () => {

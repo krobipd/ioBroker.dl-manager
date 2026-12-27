@@ -765,7 +765,8 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
   },
   nzbvortex: {
     "loads, bytes come in": { state: 1, isPaused: false },
-    "loads, nothing comes in": { state: 5, isPaused: false },
+    // state 5 waits for a password, not for bytes — no other program knows such a wait
+    "loads, nothing comes in": null,
     "its files are checked": null,
     "waits for its turn": { state: 0, isPaused: false },
     "the user stopped it": { state: 1, isPaused: true },

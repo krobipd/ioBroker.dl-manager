@@ -5,6 +5,9 @@
 // allow adding any number of services any number of times, as long as the config is not the same — you could have 2
 // jdownloaders (e.g. one my.jdownloader somewhere at a friend's and a local one)" · 18:23: "for the card design I would
 // rather take the yamaha adapter" · 18:35 on the clickable preview: "of course, really cool, please definitely build it".
+// What "like in the yamaha adapter" means, read in its src/device-management.ts: a button in the device manager adds a
+// device through a dialog (`getInstanceInfo`), every device is one card with its icon and its connection status
+// (`toDeviceInfo`), and each card has a button to edit and one to delete its device (`actions: [edit, del]`).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -44,16 +47,23 @@ const INSTANCES = [
 /** A card as the device manager hands it over. */
 interface Card {
   id: string;
-  name: string;
+  icon?: unknown;
+  status?: Status | Status[];
   actions: { handler: (id: string, ctx: unknown) => Promise<unknown> }[];
 }
+/** What a card says about its device. */
+type Status = { connection?: unknown } | string;
 
 /** The device manager on stored program rows. */
 interface Cards {
   /** @returns the cards it shows */
   shown(): Promise<Card[]>;
-  /** Adds a program as the user does: the program, its dialog, and the JDownloader instance where it is asked. */
-  add(type: string, answer: Row, installation?: string): Promise<void>;
+  /**
+   * Adds a program as the user does: the program, its dialog, and the JDownloader instance where it is asked.
+   *
+   * @returns how many dialogs the button opened
+   */
+  add(type: string, answer: Row, installation?: string): Promise<number>;
   /** Presses the n-th button of the first card, and answers the dialog it opens. */
   press(n: number, answer: Row): Promise<void>;
   /** @returns the stored rows */
@@ -77,7 +87,7 @@ function cards(rows: Row[] = []): Cards {
     test: () => Promise.resolve({ ok: true, version: "1" }),
     listJdDevices: () => Promise.resolve(structuredClone(INSTANCES)),
     pairFreebox: () => Promise.resolve({ token: "app-token" }),
-    icon: () => undefined,
+    icon: type => `icon of ${type}`,
     iobHost: () => "iobhost",
   };
   const adapter = {
@@ -125,7 +135,14 @@ function cards(rows: Row[] = []): Cards {
           return key && pick?.options?.some(o => o.value === installation) ? { [key]: installation } : undefined;
         },
       ];
-      await dm.getInstanceInfo().actions[0].handler(ctx(schema => answers.shift()?.(schema.items)));
+      let dialogs = 0;
+      await dm.getInstanceInfo().actions[0]?.handler(
+        ctx(schema => {
+          dialogs++;
+          return answers.shift()?.(schema.items);
+        }),
+      );
+      return dialogs;
     },
   };
 }
@@ -152,17 +169,25 @@ const target = (cfg: Partial<ProgramConfig>): ProgramConfig => ({
 const REACHED = ["host", "port", "https", "path", "username", "password", "apiKey"] as const;
 
 describe("D-07 programs as device-manager cards, any number of them, twice only with another configuration", () => {
-  it("shows every program as a card of the device manager", async () => {
-    const rows = CATALOG.map(({ type, login }) => ({
-      id: `${type}-nas`,
-      enabled: true,
-      type,
-      name: `my ${type}`,
-      ...(login === "account"
-        ? { username: "me@example.com", password: "pw", device: "Cellar", deviceId: "aaaa1111" }
-        : { host: "nas", username: "u", password: "pw", apiKey: "key" }),
-    }));
-    expect((await cards(rows).shown()).map(c => c.name).sort()).toEqual(rows.map(r => r.name).sort());
+  it("shows every program as one card with its icon and its connection status, like yamaha", async () => {
+    for (const { type, login } of CATALOG) {
+      const row = {
+        id: `${type}-nas`,
+        enabled: true,
+        type,
+        name: `my ${type}`,
+        ...(login === "account"
+          ? { username: "me@example.com", password: "pw", device: "Cellar", deviceId: "aaaa1111" }
+          : { host: "nas", username: "u", password: "pw", apiKey: "key" }),
+      };
+      const shown = await cards([row]).shown();
+      expect(shown, type).toHaveLength(1);
+      expect(shown[0].icon, `${type}: the icon`).toBeTruthy();
+      expect(
+        [shown[0].status ?? []].flat().filter(s => typeof s === "object" && s.connection),
+        `${type}: the connection status`,
+      ).not.toEqual([]);
+    }
   });
 
   it("sets programs up in the device manager of the settings page, not in a table", () => {
@@ -178,10 +203,10 @@ describe("D-07 programs as device-manager cards, any number of them, twice only 
     expect(ofPrograms).toEqual([]);
   });
 
-  it("adds, changes and deletes every program through the cards", async () => {
+  it("adds every program with a button and a dialog, edits and deletes it on its card, like yamaha", async () => {
     for (const { type } of OFFERED) {
       const own = cards();
-      await own.add(type, { ...FILLED, name: "new", host: "nas" });
+      expect(await own.add(type, { ...FILLED, name: "new", host: "nas" }), `${type}: dialogs`).toBeGreaterThan(0);
       expect(
         own.stored().map(r => r.name),
         `${type} added`,

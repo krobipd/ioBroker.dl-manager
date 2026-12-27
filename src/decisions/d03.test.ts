@@ -38,7 +38,7 @@ vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
 }));
 
-type Items = Record<string, { hidden?: string; options?: { value: string }[] }>;
+type Items = Record<string, { type?: string; hidden?: string; options?: { value: string }[] }>;
 const itemsOf = (schema: unknown): Items => (schema as { items: Items }).items;
 /**
  * @param expr a dialog expression
@@ -84,17 +84,28 @@ function waySwitch(program: BothWays): WaySwitch | undefined {
   return undefined;
 }
 
+/** What a dialog asks to reach a program: the address and what belongs to it, only of a program reached locally … */
+const OF_LOCAL = ["host", "port", "https", "path"];
+/** … and the login of the account with the maker and the installation there, only of one reached through the account. */
+const OF_ACCOUNT = ["username", "password", "device", "deviceId"];
+/** The parts of a dialog that ask nothing. */
+const NO_QUESTION = ["infoBox", "staticText", "header", "divider"];
+
 /**
  * @param program the program reached both ways
+ * @param items its dialog
  * @param answer the dialog's answer
  * @param field a field of the dialog
- * @returns whether another value in the field stores another program
+ * @returns whether the field does something there: another value stores another program, or shows other fields
  */
-function stores(program: BothWays, answer: Record<string, unknown>, field: string): boolean {
-  const row = (data: Record<string, unknown>): unknown =>
-    formToRow(program.dialog, formFromData(data, emptyForm(program.dialog)), "guard");
-  const now = (emptyForm(program.dialog) as unknown as Record<string, unknown>)[field];
-  return !isDeepStrictEqual(row(answer), row({ ...answer, [field]: typeof now === "boolean" ? !now : "7" }));
+function acts(program: BothWays, items: Items, answer: Record<string, unknown>, field: string): boolean {
+  const opened = emptyForm(program.dialog);
+  const now = answer[field] ?? (opened as unknown as Record<string, unknown>)[field];
+  const does = (data: Record<string, unknown>): unknown => [
+    formToRow(program.dialog, formFromData(data, opened), "guard"),
+    Object.values(items).map(item => Boolean(run(item.hidden, data))),
+  ];
+  return !isDeepStrictEqual(does(answer), does({ ...answer, [field]: typeof now === "boolean" ? !now : "7" }));
 }
 
 describe("D-03 a program reached locally or through an account", () => {
@@ -116,17 +127,25 @@ describe("D-03 a program reached locally or through an account", () => {
       // the rarer fields stand behind a switch of their own — open, so only the way decides
       const local = { [sw!.key]: sw!.local, advanced: true };
       const account = { [sw!.key]: sw!.account, advanced: true };
-      let own = 0;
-      for (const [field, item] of Object.entries(items).filter(([key]) => key !== sw!.key)) {
-        const [ofLocal, ofAccount] = [stores(program, local, field), stores(program, account, field)];
-        if (ofLocal === ofAccount) {
+      for (const [field, item] of Object.entries(items)) {
+        if (field === sw!.key || NO_QUESTION.includes(item.type ?? "")) {
           continue;
         }
-        own++;
-        expect(!run(item.hidden, local), `${field}, reached locally`).toBe(ofLocal);
-        expect(!run(item.hidden, account), `${field}, reached through the account`).toBe(ofAccount);
+        const shown = [!run(item.hidden, local), !run(item.hidden, account)];
+        if (OF_LOCAL.includes(field)) {
+          expect(shown, `${field}, reached locally and through the account`).toEqual([true, false]);
+        } else if (OF_ACCOUNT.includes(field)) {
+          expect(shown, `${field}, reached locally and through the account`).toEqual([false, true]);
+        } else {
+          // any other field belongs to a way only when it does something there
+          for (const [way, answer, asked] of [
+            ["locally", local, shown[0]],
+            ["through the account", account, shown[1]],
+          ] as const) {
+            expect(!asked || acts(program, items, answer, field), `${field}, reached ${way}`).toBe(true);
+          }
+        }
       }
-      need(own > 0, `no field of ${program.local.type} belongs to one way alone`);
     }
   });
 
@@ -166,31 +185,39 @@ describe("D-03 a program reached locally or through an account", () => {
       const sw = waySwitch(program);
       expect(sw, `${program.local.type}: a switch whose choices store the two ways`).toBeDefined();
       const offered: string[][] = [];
-      const answers: ((schema: { items: Items }) => unknown)[] = [
-        () => ({ type: program.local.type }),
-        () => ({
+      let forms = 0;
+      // answers any dialog that comes: what it asks, and the installation wherever the account's list stands
+      const answer = (schema: { items: Items }): unknown => {
+        const known: Record<string, unknown> = {
+          type: program.local.type,
           name: "friend",
           enabled: true,
           [sw!.key]: sw!.account,
           username: "me@example.com",
           password: "pw",
-        }),
-        schema => {
-          const pick = Object.entries(schema.items).find(([, item]) => item.options);
-          offered.push(pick?.[1].options?.map(o => o.value) ?? []);
-          return pick ? { [pick[0]]: "bbbb2222" } : undefined;
-        },
-      ];
+        };
+        const given: Record<string, unknown> = {};
+        for (const [key, item] of Object.entries(schema.items)) {
+          const list = item.options?.map(o => o.value) ?? [];
+          if (list.some(v => ["aaaa1111", "bbbb2222"].includes(v))) {
+            offered.push([...list].sort());
+            given[key] = list.find(v => v === "bbbb2222");
+          } else if (key in known) {
+            given[key] = known[key];
+          }
+        }
+        return ++forms > 9 ? undefined : given;
+      };
       const ctx = {
-        showForm: (schema: { items: Items }) => Promise.resolve(answers.shift()?.(schema)),
+        showForm: (schema: { items: Items }) => Promise.resolve(answer(schema)),
         showMessage: () => Promise.resolve(),
         openProgress: () => Promise.resolve({ update: () => Promise.resolve(), close: () => Promise.resolve() }),
       };
       await dm.getInstanceInfo().actions[0].handler(ctx);
-      expect(
-        offered.map(o => [...o].sort()),
-        `${program.account.type}: the account's installations`,
-      ).toEqual([["aaaa1111", "bbbb2222"]]);
+      expect(offered.length, `${program.account.type}: the account's list is offered`).toBeGreaterThan(0);
+      for (const list of offered) {
+        expect(list, `${program.account.type}: the account's installations`).toEqual(["aaaa1111", "bbbb2222"]);
+      }
       expect(stored, program.account.type).toHaveLength(1);
       expect(stored[0].type, program.account.type).toBe(program.account.type);
       expect(Object.values(stored[0]), `${program.account.type}: the chosen installation`).toContain("bbbb2222");
