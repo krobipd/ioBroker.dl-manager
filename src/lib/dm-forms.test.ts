@@ -361,7 +361,10 @@ describe("programForm — only the fields of the program", () => {
       const data = { mode, advanced: true };
       expect([mode, run(items.host.hidden, data)]).toEqual([mode, !localShown]);
       expect([mode, run(items.port.hidden, data)]).toEqual([mode, !localShown]);
+      // the switch opens https and path — through the account neither is asked
+      expect([mode, run(items.advanced.hidden, data)]).toEqual([mode, !localShown]);
       expect([mode, run(items.https.hidden, data)]).toEqual([mode, !localShown]);
+      expect([mode, run(items.path.hidden, data)]).toEqual([mode, !localShown]);
       expect([mode, run(items.username.hidden, data)]).toEqual([mode, localShown]);
       expect([mode, run(items.password.hidden, data)]).toEqual([mode, localShown]);
       expect([mode, run(items.hint.hidden, data)]).toEqual([mode, !localShown]);

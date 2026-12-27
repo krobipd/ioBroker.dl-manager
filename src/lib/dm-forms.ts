@@ -465,7 +465,13 @@ export function programForm(type: DialogType, ctx: FormContext): JsonFormSchema 
     };
   }
   Object.assign(items, loginItems(info));
-  items.advanced = { type: "checkbox", label: tName("dmAdvanced"), newLine: true, sm: 12 };
+  items.advanced = {
+    type: "checkbox",
+    label: tName("dmAdvanced"),
+    hidden: `!(${local})`,
+    newLine: true,
+    sm: 12,
+  };
   items.https = {
     type: "checkbox",
     label: tName(type === "aria2" ? "dmWss" : "dmHttps"),
