@@ -5,7 +5,8 @@ import { loadFixture } from "../../../../test/helpers/fixtures";
 import { LOCAL_PROGRAMS } from "../../api-limits";
 import { CallBudget } from "../../core/call-budget";
 import { memoryPauseStore } from "../../core/emulated-pause";
-import { ProtocolError } from "../../core/errors";
+import { ProtocolError, UnreachableError } from "../../core/errors";
+import { memoryRemovalStore, type RemovalState, type RemovalStore } from "../../core/own-removals";
 import type { ProgramConfig } from "../../core/model";
 import type { MiniSocket } from "./client";
 import { AriaDriver } from "./driver";
@@ -502,5 +503,215 @@ describe("aria2 details", () => {
         await s.close();
       }
     }
+  });
+});
+
+/** aria2 as it treats removals: an active download goes to the results once it halted, a waiting one is gone at once. */
+class AriaWorld {
+  /** Its session id — a new one with every start of aria2. */
+  public session = "s1";
+  public active = new Map<string, Record<string, unknown>>();
+  public waiting = new Set<string>();
+  /** The results, gid → status. */
+  public results = new Map<string, string>();
+  /** The removals it got, as `<method> <gid>`. */
+  public asked: string[] = [];
+  /** The next `aria2.remove` gets no answer — `before`: it never arrived, `after`: aria2 carried it out. */
+  public lost: "before" | "after" | null = null;
+
+  /** @returns the driver's server */
+  public serve(): ReturnType<typeof startFixtureServer> {
+    return startFixtureServer(call => {
+      const { method, params, id } = JSON.parse(call.body) as { method: string; params: unknown[]; id: string };
+      if (method === "system.multicall") {
+        const subs = params[0] as { methodName: string }[];
+        return { body: { jsonrpc: "2.0", id, result: subs.map(x => [this.read(x.methodName)]) } };
+      }
+      const gid = String(params[1]);
+      const no = (message: string): { status: number; body: unknown } => ({
+        status: 400,
+        body: { jsonrpc: "2.0", id, error: { code: 1, message } },
+      });
+      if (method === "aria2.remove") {
+        this.asked.push(`remove ${gid}`);
+        const lost = this.lost;
+        this.lost = null;
+        if (lost === "before") {
+          return { status: 503, body: "" };
+        }
+        if (!this.active.has(gid) && !this.waiting.delete(gid)) {
+          return no(`Active Download not found for GID#${gid}`);
+        }
+        if (lost === "after") {
+          return { status: 503, body: "" };
+        }
+      }
+      if (method === "aria2.removeDownloadResult") {
+        this.asked.push(`clear ${gid}`);
+        if (!this.results.delete(gid)) {
+          return no(`Could not remove download result of GID#${gid}`);
+        }
+      }
+      return { body: { jsonrpc: "2.0", id, result: this.read(method) } };
+    });
+  }
+
+  /**
+   * An active download ends: it goes to the results.
+   *
+   * @param gid the download
+   * @param status what aria2 calls it there
+   */
+  public end(gid: string, status: string): void {
+    this.active.delete(gid);
+    this.results.set(gid, status);
+  }
+
+  private read(method: string): unknown {
+    switch (method) {
+      case "aria2.getVersion":
+        return { version: "1.37.0" };
+      case "aria2.getSessionInfo":
+        return { sessionId: this.session };
+      case "aria2.tellActive":
+        return [...this.active].map(([gid, more]) => ({ gid, status: "active", ...more }));
+      case "aria2.tellWaiting":
+        return [...this.waiting].map(gid => ({ gid, status: "waiting" }));
+      case "aria2.tellStopped":
+        return [...this.results].map(([gid, status]) => ({ gid, status }));
+      default:
+        return "OK";
+    }
+  }
+}
+
+describe("aria2 removal (core decision D-04): gone from every list, the user's own entries stay", () => {
+  let w: AriaWorld;
+  let s: Awaited<ReturnType<typeof startFixtureServer>>;
+  let store: RemovalStore;
+  const start = (): AriaDriver => new AriaDriver(cfg(s.baseUrl), { ...timers, log, removalStore: store }, noSocket);
+  const NONE: RemovalState = { session: "", taken: [], asked: [] };
+  const keys = async (d: AriaDriver): Promise<string[]> => (await d.poll()).items.map(i => i.key);
+
+  beforeEach(async () => {
+    w = new AriaWorld();
+    s = await w.serve();
+    store = memoryRemovalStore();
+  });
+  afterEach(() => s.close());
+
+  it("clears a download it removed as soon as aria2 shows it among its results", async () => {
+    w.active.set("a", {});
+    const d = start();
+    await d.poll();
+    await d.command({ kind: "remove", key: "a" });
+    // aria2 halts it first: it is listed as active until then
+    expect(await keys(d)).toEqual(["a"]);
+    expect(w.asked).toEqual(["remove a"]);
+    w.end("a", "removed");
+    expect(await keys(d)).toEqual([]);
+    expect(w.asked).toEqual(["remove a", "clear a"]);
+    expect([...w.results.keys()]).toEqual([]);
+    expect(await store.load()).toEqual(NONE);
+    await d.poll();
+    expect(w.asked).toHaveLength(2);
+  });
+
+  it("clears a seeding torrent it removed — aria2 calls that one complete — and never shows it as finished", async () => {
+    w.active.set("t", { seeder: "true" });
+    const d = start();
+    await d.poll();
+    await d.command({ kind: "remove", key: "t" });
+    w.end("t", "complete");
+    expect(await keys(d)).toEqual([]);
+    expect([...w.results.keys()]).toEqual([]);
+  });
+
+  it("leaves what the user removed or finished in aria2 himself", async () => {
+    w.active.set("a", {});
+    w.results.set("byUser", "removed").set("done", "complete");
+    const d = start();
+    await d.poll();
+    await d.command({ kind: "remove", key: "a" });
+    w.end("a", "removed");
+    expect(await keys(d)).toEqual(["done"]);
+    expect([...w.results.keys()]).toEqual(["byUser", "done"]);
+  });
+
+  it("forgets a waiting download at once — aria2 keeps no result of it", async () => {
+    w.waiting.add("q");
+    const d = start();
+    await d.poll();
+    await d.command({ kind: "remove", key: "q" });
+    expect(await keys(d)).toEqual([]);
+    expect(await store.load()).toEqual(NONE);
+  });
+
+  it("clears it after a restart of the adapter in between", async () => {
+    w.active.set("a", {});
+    const before = start();
+    await before.poll();
+    await before.command({ kind: "remove", key: "a" });
+    await before.close();
+    w.end("a", "removed");
+    expect(await keys(start())).toEqual([]);
+    expect([...w.results.keys()]).toEqual([]);
+  });
+
+  it("forgets its removals when aria2 itself started again — the same gid may be a download of the user's", async () => {
+    w.active.set("a", {});
+    const d = start();
+    await d.poll();
+    await d.command({ kind: "remove", key: "a" });
+    w.session = "s2";
+    w.end("a", "complete");
+    expect(await keys(d)).toEqual(["a"]);
+    expect([...w.results.keys()]).toEqual(["a"]);
+    expect(await store.load()).toEqual(NONE);
+  });
+
+  it("forgets a removal aria2 refused", async () => {
+    const d = start();
+    await d.poll();
+    await expect(d.command({ kind: "remove", key: "x" })).rejects.toThrow(/not found/);
+    expect(await store.load()).toEqual(NONE);
+  });
+
+  it("clears a removal whose answer was lost, once aria2 calls it removed", async () => {
+    w.active.set("a", {});
+    const d = start();
+    await d.poll();
+    w.lost = "after";
+    await expect(d.command({ kind: "remove", key: "a" })).rejects.toThrow(UnreachableError);
+    w.end("a", "removed");
+    expect(await keys(d)).toEqual([]);
+    expect([...w.results.keys()]).toEqual([]);
+  });
+
+  it("keeps a download that finished after a removal that never arrived", async () => {
+    w.active.set("a", {});
+    const d = start();
+    await d.poll();
+    w.lost = "before";
+    await expect(d.command({ kind: "remove", key: "a" })).rejects.toThrow(UnreachableError);
+    expect(await keys(d)).toEqual(["a"]);
+    w.end("a", "complete");
+    expect(await keys(d)).toEqual(["a"]);
+    expect([...w.results.keys()]).toEqual(["a"]);
+    expect(await store.load()).toEqual(NONE);
+  });
+
+  it("asks aria2 for its session only while a removal is open", async () => {
+    w.active.set("a", {});
+    const asked = (): number => s.calls.filter(c => c.body.includes("getSessionInfo")).length;
+    const d = start();
+    await d.poll();
+    expect(asked()).toBe(0);
+    await d.command({ kind: "remove", key: "a" });
+    w.end("a", "removed");
+    await d.poll();
+    const open = asked();
+    await d.poll();
+    expect(asked()).toBe(open);
   });
 });

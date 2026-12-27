@@ -13,8 +13,7 @@ import { entryOf, isRunning, limitOf, toSnapshot, versionOf, type NvEntry } from
  * NZBs the user paused himself too: the adapter makes the pause for everything from the pause per NZB, as for the other
  * programs without one. A link goes in with `nzb/add?url=`; NZBVortex queues it a little later and names it by the
  * `add_uuid` of its answer, which the entry carries as `addUUID` from then on (API level 2.3, Sonarr NzbVortex.cs) —
- * while the pause holds, the poll that finds it pauses it. Remove is `cancel`, which keeps the files (documentation
- * p. 20); `cancelDelete` the adapter never sends.
+ * while the pause holds, the poll that finds it pauses it. It has no history: a removed NZB is in no list any more.
  */
 export class NvDriver implements ProgramDriver {
   public readonly type = "nzbvortex";

@@ -713,6 +713,9 @@ class AriaClient {
       world.remove(params[0]);
       return resolve("OK");
     }
+    if (method === "aria2.getSessionInfo") {
+      return resolve({ sessionId: "one run" });
+    }
     const s = world.downloads.get(params[0]) ?? "failed";
     if (method === "aria2.pause") {
       if (!RUNS.has(s)) {

@@ -1,5 +1,6 @@
 import type { I18nKey } from "../i18n";
 import type { PauseStore } from "./emulated-pause";
+import type { RemovalStore } from "./own-removals";
 import type { HttpTimers } from "./http";
 
 /** The one status list every program maps onto, in display order. */
@@ -231,6 +232,8 @@ export interface DriverDeps extends HttpTimers {
   log: AdapterLog;
   /** Where an emulated global pause keeps its state (absent in the connection test — then kept in memory). */
   pauseStore?: PauseStore;
+  /** Where a driver keeps the removals the program still lists (absent in the connection test — then in memory). */
+  removalStore?: RemovalStore;
   /** My.JDownloader: the account listed the device under this id — the adapter stores it (absent in the test). */
   onDeviceId?: (id: string) => void;
 }

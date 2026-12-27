@@ -5,6 +5,7 @@ import { addressOf, parsePrograms, type ProgramRow } from "./config";
 import { keepOldIds, RESERVED_IDS } from "./device-id";
 import { readDevices, stampOffline, type DevicesAdapter } from "./devices";
 import { objectPauseStore, type PauseObjectAdapter } from "./emulated-pause";
+import { objectRemovalStore } from "./own-removals";
 import { classify } from "./errors";
 import { programInfo } from "../programs/catalog";
 import { commandLine, startLine } from "./log-lines";
@@ -401,6 +402,7 @@ export class ProgramManager {
       ...this.deps.timers,
       log: this.a.log,
       pauseStore: objectPauseStore(this.a, `${this.a.namespace}.${programId}.paused`),
+      removalStore: objectRemovalStore(this.a, `${this.a.namespace}.${programId}.downloads`),
       onDeviceId: (deviceId: string) => this.deps.onDeviceId?.(programId, deviceId),
     };
   }

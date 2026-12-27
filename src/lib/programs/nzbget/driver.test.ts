@@ -98,11 +98,12 @@ runDriverContract({
     resumeAll: { method: "POST", path: "/jsonrpc", bodyContains: '"method":"resumedownload"' },
     pause: { method: "POST", path: "/jsonrpc", bodyContains: '"GroupPause","",[4]' },
     resume: { method: "POST", path: "/jsonrpc", bodyContains: '"GroupResume","",[4]' },
-    remove: { method: "POST", path: "/jsonrpc", bodyContains: '"GroupParkDelete","",[4]' },
+    // the first listed download loads: NZBGet would keep it in its history, or delete its files
+    remove: "refused",
     add: { method: "POST", path: "/jsonrpc", bodyContains: '"method":"append","params":["","magnet:' },
     setSpeedLimit: { method: "POST", path: "/jsonrpc", bodyContains: '"method":"rate","params":[1953]' },
   },
-  removeWithFiles: { method: "POST", path: "/jsonrpc", bodyContains: '"GroupDelete","",[4]' },
+  removeWithFiles: { method: "POST", path: "/jsonrpc", bodyContains: '"GroupFinalDelete","",[4]' },
   isLoginCall: call => call.headers.authorization !== `Basic ${Buffer.from("admin:good").toString("base64")}`,
 });
 
@@ -141,6 +142,93 @@ describe("NZBGet driver", () => {
       await expect(d.command({ kind: "pause", key: String(failed?.key) })).rejects.toThrow(/queue/);
       await d.command({ kind: "setSpeedLimit", bps: 0 });
       expect(s.calls.at(-1)?.body).toContain('"method":"rate","params":[0]');
+    } finally {
+      await s.close();
+    }
+  });
+});
+
+/**
+ * NZBGet with a queue of the test's own and an empty history; an edit answers false when it finds nothing.
+ *
+ * @param groups what `listgroups` lists
+ * @returns the running server and the edits it got, as `<action> <id>`
+ */
+async function nzbQueue(
+  groups: Record<string, unknown>[],
+): Promise<{ s: Awaited<ReturnType<typeof startFixtureServer>>; edits: string[] }> {
+  const edits: string[] = [];
+  const s = await startFixtureServer(call => {
+    const { method, params } = JSON.parse(call.body) as { method: string; params: unknown[] };
+    if (method === "editqueue") {
+      edits.push(`${String(params[0])} ${String(params[2])}`);
+      return { body: { version: "1.1", id: 1, result: params[0] !== "HistoryDelete" } };
+    }
+    const result = { version: "26.3", status: {}, listgroups: groups, history: [] }[method];
+    return { body: { version: "1.1", id: 1, result } };
+  });
+  return { s, edits };
+}
+
+describe("NZBGet removal out of the queue (core decisions D-04, D-13)", () => {
+  it("removes a job past the history with its files, and refuses to keep them", async () => {
+    const { s, edits } = await nzbQueue(
+      ["QUEUED", "PAUSED", "DOWNLOADING"].map((Status, i) => ({ NZBID: i + 1, Kind: "NZB", Status })),
+    );
+    try {
+      const d = new NzbDriver(cfg(s.baseUrl), { ...timers, log });
+      await d.poll();
+      for (const key of ["1", "2", "3"]) {
+        expect([d.removable(key, false), d.removable(key, true)]).toEqual([false, true]);
+        await expect(d.command({ kind: "remove", key })).rejects.toThrow(
+          new RefusedError("NZBGet keeps the files of an unfinished download only in its history"),
+        );
+        await d.command({ kind: "remove", key, deleteFiles: true });
+      }
+      expect(edits).toEqual(["GroupFinalDelete 1", "GroupFinalDelete 2", "GroupFinalDelete 3"]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("removes no job while NZBGet post-processes it — NZBGet would list it on", async () => {
+    const stages = statusTable.filter(([raw, status]) => raw.startsWith("q:") && status === "postprocessing");
+    const { s, edits } = await nzbQueue(
+      stages.map(([raw], i) => ({ NZBID: i + 1, Kind: "NZB", Status: raw.slice("q:".length) })),
+    );
+    try {
+      const d = new NzbDriver(cfg(s.baseUrl), { ...timers, log });
+      await d.poll();
+      expect(stages.length).toBeGreaterThan(0);
+      for (const [i, [raw]] of stages.entries()) {
+        for (const deleteFiles of [false, true]) {
+          expect(d.removable(String(i + 1), deleteFiles), raw).toBe(false);
+          await expect(d.command({ kind: "remove", key: String(i + 1), deleteFiles }), raw).rejects.toThrow(
+            new RefusedError("NZBGet removes no download while it post-processes it"),
+          );
+        }
+      }
+      expect(edits).toEqual([]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("removes a link NZBGet still fetches out of the history too, and refuses to keep files it may load by then", async () => {
+    const { s, edits } = await nzbQueue([
+      { NZBID: 1, Kind: "URL", Status: "QUEUED" },
+      { NZBID: 2, Kind: "URL", Status: "FETCHING" },
+    ]);
+    try {
+      const d = new NzbDriver(cfg(s.baseUrl), { ...timers, log });
+      await d.poll();
+      // the link becomes a loading job under the same id (QueueCoordinator.cpp AddNzbFileToQueue)
+      expect([d.removable("1", false), d.removable("2", false)]).toEqual([false, false]);
+      await expect(d.command({ kind: "remove", key: "1" })).rejects.toThrow(RefusedError);
+      await d.command({ kind: "remove", key: "1", deleteFiles: true });
+      await d.command({ kind: "remove", key: "2", deleteFiles: true });
+      // a waiting link goes into the history whatever the action (UrlCoordinator.cpp DeleteQueueEntry)
+      expect(edits).toEqual(["GroupFinalDelete 1", "HistoryDelete 1", "GroupFinalDelete 2", "HistoryDelete 2"]);
     } finally {
       await s.close();
     }

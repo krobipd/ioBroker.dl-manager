@@ -117,12 +117,12 @@ gehören nicht dazu — die regeln die Einstellungen unter _Löschen von Datenpu
 Ein Download, den sein Programm nicht so entfernen kann, wie der Schalter sagt, hat kein `remove` — er bekommt es
 zurück, sobald das Entfernen wieder geht, etwa wenn er fertig ist oder der Schalter umgestellt wurde:
 
-| Programm                | Was es nicht kann                                                                                         |
-| ----------------------- | --------------------------------------------------------------------------------------------------------- |
-| aria2, pyLoad, rTorrent | Dateien löschen — ihre Karten haben keinen Schalter                                                       |
-| SABnzbd                 | die Dateien eines fertigen Downloads löschen; einen Download entfernen, während es ihn nachbearbeitet     |
-| NZBGet                  | die Dateien eines fertigen Downloads löschen; die Dateien eines fehlgeschlagenen oder gelöschten behalten |
-| Download Station        | die Dateien eines fertigen Downloads löschen; behalten, was ein unfertiger geladen hat                    |
+| Programm                | Was es nicht kann                                                                                                                         |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| aria2, pyLoad, rTorrent | Dateien löschen — ihre Karten haben keinen Schalter                                                                                       |
+| SABnzbd                 | die Dateien eines fertigen Downloads löschen; einen Download entfernen, während es ihn nachbearbeitet                                     |
+| NZBGet                  | die Dateien eines fertigen Downloads löschen; die Dateien jedes anderen behalten; einen Download entfernen, während es ihn nachbearbeitet |
+| Download Station        | die Dateien eines fertigen Downloads löschen; behalten, was ein unfertiger geladen hat                                                    |
 
 ## Löschen von Datenpunkten
 

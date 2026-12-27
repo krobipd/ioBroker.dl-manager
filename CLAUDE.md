@@ -86,6 +86,9 @@ src/lib/core/answer.ts           → rein: Listen und Kennungen einer Programman
 src/lib/core/emulated-pause.ts   → nachgebildete Programm-Pause (PauseStore im native des paused-Objekts); `pauseEach`/`resumeEach`
                                    für Programme mit einem Aufruf je Download (eine Ablehnung übersprungen, ein Ausfall behält,
                                    was schon angehalten bzw. noch nicht fortgesetzt ist)
+src/lib/core/own-removals.ts     → OwnRemovals: was der Adapter selbst entfernt hat und das Programm unter seinen Ergebnissen stehen lässt
+                                   (aria2), räumt die nächste Abfrage dort weg; gemerkt im native des Ordners `downloads` samt Kennung
+                                   des Programmlaufs — was der Nutzer selbst entfernt hat, bleibt liegen
 src/lib/core/{errors,ids,units,redact,version,status}.ts → Fehlerklassen, Kennungen, Einheiten + Lesehelfer der Antworten,
                                    Geheimnisse, Programmversion (neu gelesen nach jedem Fehlschlag), unbekannter Status → queued,
                                    `loadingStatus` (ladend/wartend/prüfend) und `heldStatus` (Status in einem pausierten Programm)
@@ -118,7 +121,7 @@ abgenommen hat, steht nur im versiegelten Block darunter. Code und Recherche ver
 7. **`treeScope` (`all` / `withoutCompleted` / `unfinished`) und `maxDownloads` (0 = alle) setzen D-06 um** — Auswahl und Rang stehen allein in `visibility.ts`.
 8. Versiegelt: K5.
 9. **Passwort und API-Schlüssel versiegelt der Flotten-Master `data-file.ts` (`secrets`), nie `encryptedNative`-Punkt-Schlüssel (Prüfbot W1093/W1103)** — ein Geheimnis, das sich nicht entschlüsseln lässt, beendet den Start (Code 6); Zeilen von 0.3.0–0.4.x (`encrypted`, einmal mit `decrypt()` geöffnet) und bis 0.2.0 (wie eingetippt) liest `store.ts` weiter.
-10. **Ein Download hat den Datenpunkt `remove` nur, solange sein Treiber ihn so entfernen kann, wie der Schalter `deleteFiles` es verlangt (`removable`; D-04, D-13)** — der Schalter steht allgemein in den Einstellungen, sonst je Karte eines Programms mit `deletesFiles` im Katalog; ändern sich Zustand oder Schalter, kommt der Datenpunkt wieder.
+10. **Ein Download hat den Datenpunkt `remove` nur, solange sein Treiber ihn so entfernen kann, wie der Schalter `deleteFiles` es verlangt (`removable`; D-04, D-13)** — der Schalter steht allgemein in den Einstellungen, sonst je Karte eines Programms mit `deletesFiles` im Katalog; ändern sich Zustand oder Schalter, kommt der Datenpunkt wieder. Entfernt heißt: Er steht in keiner Liste des Programms mehr, aus der der Treiber liest, auch nicht im Verlauf (NZBGet: `GroupFinalDelete`; ein unfertiger Download hat dort `remove` nur bei eingeschaltetem Schalter).
 11. **JDownloader über My.JDownloader ist ein eigener Programmtyp** (`jdownloader-cloud`) mit demselben Treiber und zweitem Transport, höchstens alle 30 s, ohne Push.
 12. **Während der nachgebildeten Pause (K4; jedes Programm außer JDownloader, Deluge, SABnzbd, NZBGet, pyLoad und qBittorrent ≥ 5.3) hält jede Abfrage an, was läuft, und das Ende der Pause startet genau das (krobi 2026-12-23 11:44, 12:49)** — gleich ob hinzugefügt, fortgesetzt oder erzwungen, vom Adapter, vom Nutzer oder von anderer Software; nur die Abfrage direkt nach einem Stopp verschont ihn. Was nur geprüft oder verschoben wird, bleibt in Ruhe, wo das Programm nicht sagt, ob es vorher stand.
 13. **Ein Gerät und ein Datenpunkt ziehen nur über den Flotten-Master `datapoint-move.ts` um (`moveDatapoints`, beim Start `resumeMoves`; Werkzeug-Runden 189 und 204)** — die Zeile führt zum alten Gerät, bis es umgezogen ist, sonst löschte der Start es als Gerät ohne Zeile; eine gelöschte Zeile nimmt ihr Gerät mit, eine ausgeschaltete behält es offline.

@@ -3,6 +3,7 @@ import type { CallPlace } from "../../core/call-budget";
 import { errText } from "../../err-text";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError, RefusedError } from "../../core/errors";
+import { memoryRemovalStore, OwnRemovals, type Listed } from "../../core/own-removals";
 import type { Capability, Command, ProgramDriver, ProgramSnapshot, DriverDeps, ProgramConfig } from "../../core/model";
 import { AriaClient, nodeSocket, type SocketFactory } from "./client";
 import { toSnapshot } from "./map";
@@ -11,6 +12,13 @@ import { asRecord, asText } from "../../core/units";
 
 /** Pause before reconnecting the push channel. */
 const RECONNECT_MS = 30_000;
+
+/**
+ * @param e an entry of tellStopped
+ * @returns how it stands among the results
+ */
+const resultOf = (e: Record<string, unknown> | undefined): Listed | undefined =>
+  e && { running: false, removed: e.status === "removed" };
 
 /** aria2 1.37 over JSON-RPC. The global pause is made by the adapter (aria2 has no global flag, plan § 5.3). */
 export class AriaDriver implements ProgramDriver {
@@ -30,6 +38,7 @@ export class AriaDriver implements ProgramDriver {
   public readonly extras = [];
   private readonly client: AriaClient;
   private readonly pause: EmulatedPause;
+  private readonly removals: OwnRemovals;
   private running: string[] = [];
   private stopped = new Set<string>();
 
@@ -45,6 +54,9 @@ export class AriaDriver implements ProgramDriver {
   ) {
     this.client = new AriaClient(cfg, deps);
     this.pause = new EmulatedPause(deps.pauseStore ?? memoryPauseStore());
+    this.removals = new OwnRemovals(deps.removalStore ?? memoryRemovalStore(), async () =>
+      asText(asRecord(await this.client.call("aria2.getSessionInfo")).sessionId),
+    );
   }
 
   /** @returns one complete query (one multicall) */
@@ -69,12 +81,18 @@ export class AriaDriver implements ProgramDriver {
     const gids = (l: Record<string, unknown>[]): string[] => l.map(e => String(e.gid));
     this.running = [...gids(run), ...gids(queued.filter(e => e.status !== "paused"))];
     this.stopped = new Set(gids(done));
-    const all = [...run, ...queued, ...done];
-    // a finished download cannot be resumed — only active and waiting ones stay in the pause
-    const resumable = new Set(gids([...run, ...queued]));
+    const results = new Map(done.map(e => [String(e.gid), e]));
+    const going = new Set(gids([...run, ...queued]));
+    // aria2 lists an active download it removed on as a result — a seeding one even as complete (RequestGroupMan.cc)
+    const gone = await this.removals.settle(
+      k => (going.has(k) ? { running: true, removed: false } : resultOf(results.get(k))),
+      k => this.client.call("aria2.removeDownloadResult", [k]),
+    );
+    const all = [...run, ...queued, ...done.filter(e => !gone.has(String(e.gid)))];
     const paused = await this.pause.observe(
       new Set(this.running),
-      resumable,
+      // a finished download cannot be resumed — only active and waiting ones stay in the pause
+      going,
       k => this.client.call("aria2.pause", [k]),
       (k, err) => this.deps.log.debug(`aria2: ${k} not paused — ${errText(err)}`),
     );
@@ -105,8 +123,13 @@ export class AriaDriver implements ProgramDriver {
         if (!this.removable(cmd.key, cmd.deleteFiles === true)) {
           throw new RefusedError("aria2 deletes no files");
         }
-        // a finished or failed one only leaves the result list; a running one is removed (files stay)
-        await this.client.call(this.stopped.has(cmd.key) ? "aria2.removeDownloadResult" : "aria2.remove", [cmd.key]);
+        // a finished or failed one only leaves the result list; a running one is removed (files stay), and the poll
+        // that finds it among the results clears it there
+        if (this.stopped.has(cmd.key)) {
+          await this.client.call("aria2.removeDownloadResult", [cmd.key]);
+        } else {
+          await this.removals.remove(cmd.key, () => this.client.call("aria2.remove", [cmd.key]));
+        }
         return;
       case "add": {
         const held = await this.pause.isPaused();

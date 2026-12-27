@@ -16,7 +16,8 @@
 // individually." · 19:35: "Yes right" (on: deleted is everything the program loaded for the download) · 19:47: "Off"
 // (on: how the switch stands after the update and on a new installation). Where removing a download cannot reach this
 // result at its program, core decision D-13 takes its remove datapoint away: this guard holds sentence 1 for every
-// download whose removal reaches it.
+// download whose removal reaches it. "Out of the program's list" means every list of the program the adapter reads its
+// downloads from: aria2's results, NZBGet's and SABnzbd's history too.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -52,6 +53,44 @@ function need(ok: unknown, what: string): asserts ok {
 
 /** Every request a program client was asked to send: program, method or endpoint, parameters. */
 const sent = vi.hoisted(() => [] as { program: string; method: string; params: unknown }[]);
+/** A download on {@link shelf}: the program's list it stands in and how it got there. */
+interface Shelved {
+  list: string;
+  state: "loading" | "finished" | "failed";
+  /** The program lists it as deleted. */
+  deleted: boolean;
+}
+/** The downloads of a program with more than one list, and what it did with the files of those it lists no more. */
+const shelf = vi.hoisted(() => ({
+  all: new Map<string, Shelved>(),
+  /** The downloads whose files the program deleted. */
+  erased: new Set<string>(),
+  in(list: string): [string, Shelved][] {
+    return [...this.all].filter(([, d]) => d.list === list);
+  },
+  move(from: string, key: string, to: string | null, erase: boolean): void {
+    const d = this.all.get(key);
+    if (d?.list !== from) {
+      return;
+    }
+    if (erase) {
+      this.erased.add(key);
+    }
+    if (to === null) {
+      this.all.delete(key);
+    } else {
+      this.all.set(key, { ...d, list: to, deleted: true });
+    }
+  },
+}));
+/** How NZBGet lists a job, per state. */
+const NZB_ENDS = vi.hoisted(() => ({
+  loading: { Status: "", ParStatus: "NONE" },
+  finished: { Status: "SUCCESS/ALL", ParStatus: "SUCCESS" },
+  failed: { Status: "FAILURE/PAR", ParStatus: "FAILURE" },
+}));
+/** How aria2 lists a download, per state. */
+const ARIA_IN = vi.hoisted(() => ({ loading: "active", finished: "complete", failed: "error" }));
 /** JDownloader's method list, the adapter's own — loaded with its client, judging both stand-in transports. */
 const jd = vi.hoisted(() => ({ check: undefined as ((path: string, params: readonly unknown[]) => void) | undefined }));
 
@@ -85,28 +124,88 @@ vi.mock("../lib/programs/deluge/client", () => ({
     }
   },
 }));
+// These three keep a removed download in another list of theirs when they are asked the wrong way: their stand-ins carry
+// the removal out on {@link shelf} and answer the driver's own polls from it.
 vi.mock("../lib/programs/sabnzbd/client", () => ({
   SabClient: class {
-    call(params: Record<string, unknown>): Promise<Record<string, unknown>> {
-      sent.push({ program: "sabnzbd", method: `${String(params.mode)}.${String(params.name)}`, params });
-      return Promise.resolve({ status: true });
+    call(params: Record<string, string>): Promise<Record<string, unknown>> {
+      const slots = (list: string, status: (state: string) => string): unknown[] =>
+        shelf.in(list).map(([key, d]) => ({ nzo_id: key, filename: key, name: key, status: status(d.state) }));
+      if (params.name === "delete") {
+        // api.py _api_queue_delete and _api_history_delete: del_files spares a completed job's files
+        const files = params.del_files === "1" && shelf.all.get(params.value)?.state !== "finished";
+        shelf.move(params.mode, params.value, null, files);
+      }
+      return Promise.resolve(
+        params.mode === "queue"
+          ? { queue: { version: "5", slots: slots("queue", () => "Downloading") } }
+          : { history: { slots: slots("history", s => (s === "finished" ? "Completed" : "Failed")) } },
+      );
     }
   },
 }));
 vi.mock("../lib/programs/nzbget/client", () => ({
   NzbClient: class {
-    call(method: string, params: unknown): Promise<unknown> {
-      sent.push({ program: "nzbget", method, params });
-      return Promise.resolve(true);
+    call(method: string, params: unknown[] = []): Promise<unknown> {
+      const job = ([key, d]: [string, Shelved]): Record<string, unknown> => ({
+        NZBID: Number(key),
+        NZBName: key,
+        Name: key,
+        Kind: "NZB",
+        Status: d.list === "queue" ? "DOWNLOADING" : d.deleted ? "DELETED/MANUAL" : NZB_ENDS[d.state].Status,
+        DeleteStatus: d.deleted ? "MANUAL" : "NONE",
+        ParStatus: NZB_ENDS[d.state].ParStatus,
+        UnpackStatus: "NONE",
+      });
+      if (method === "editqueue") {
+        const [action, , [id]] = params as [string, string, number[]];
+        const d = shelf.all.get(String(id));
+        // QueueEditor.cpp EditGroup: parking keeps the files, only the final deletion leaves no history entry
+        if (action === "GroupParkDelete" || action === "GroupDelete") {
+          shelf.move("queue", String(id), "history", action === "GroupDelete");
+        } else if (action === "GroupFinalDelete") {
+          shelf.move("queue", String(id), null, true);
+        } else if (action === "HistoryDelete") {
+          // HistoryCoordinator.cpp HistoryDelete: the folder of a deleted or failed job goes with its entry
+          shelf.move("history", String(id), null, d?.deleted === true || d?.state === "failed");
+        }
+      }
+      const lists: Record<string, unknown> = {
+        version: "26.3",
+        status: {},
+        listgroups: shelf.in("queue").map(job),
+        history: shelf.in("history").map(job),
+      };
+      return Promise.resolve(lists[method] ?? true);
     }
   },
 }));
 vi.mock("../lib/programs/aria2/client", () => ({
   nodeSocket: () => ({ addEventListener: () => undefined, close: () => undefined }),
   AriaClient: class {
-    call(method: string, params: unknown): Promise<unknown> {
-      sent.push({ program: "aria2", method, params });
-      return Promise.resolve("OK");
+    multicall(calls: [string, unknown[]][]): Promise<unknown[]> {
+      const entries = (list: string): unknown[] =>
+        shelf.in(list).map(([gid, d]) => ({ gid, status: d.deleted ? "removed" : ARIA_IN[d.state] }));
+      const answer: Record<string, unknown> = {
+        "aria2.getVersion": { version: "1.37.0" },
+        "aria2.tellActive": [...shelf.in("active"), ...shelf.in("halting")].map(([gid]) => ({ gid, status: "active" })),
+        "aria2.tellWaiting": [],
+        "aria2.tellStopped": entries("results"),
+      };
+      const answers = calls.map(([method]) => answer[method] ?? {});
+      // RequestGroupMan.cc: an active download halts first, then it stands among the results
+      for (const [key] of shelf.in("halting")) {
+        shelf.move("halting", key, "results", false);
+      }
+      return Promise.resolve(answers);
+    }
+    call(method: string, params: unknown[] = []): Promise<unknown> {
+      if (method === "aria2.remove") {
+        shelf.move("active", String(params[0]), "halting", false);
+      } else if (method === "aria2.removeDownloadResult") {
+        shelf.move("results", String(params[0]), null, false);
+      }
+      return Promise.resolve(method === "aria2.getSessionInfo" ? { sessionId: "one run" } : "OK");
     }
   },
 }));
@@ -329,6 +428,19 @@ const settle = async (): Promise<void> => {
   }
 };
 
+/**
+ * Three more polls, one after the other — what a program ends only a moment later has ended by then.
+ *
+ * @param own the instance
+ */
+async function pollAgain(own: Instance): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    await settle();
+    own.planned.splice(0).forEach(poll => poll());
+  }
+  await settle();
+}
+
 const json = (file: string): Record<string, unknown> =>
   JSON.parse(readFileSync(join(process.cwd(), file), "utf8")) as Record<string, unknown>;
 const native = (json("io-package.json").native ?? {}) as Record<string, unknown>;
@@ -373,6 +485,7 @@ const CANNOT: Partial<Record<ProgramType, Partial<Record<State, Partial<Record<F
     finished: { delete: "del_files deletes a failed job's folder only (api.py _api_history_delete, database.py)" },
   },
   nzbget: {
+    loading: { keep: "HistoryDelete deletes the folder of a deleted job (HistoryCoordinator.cpp HistoryDelete)" },
     finished: { delete: "HistoryDelete keeps the folder of a successful job (HistoryCoordinator.cpp HistoryDelete)" },
     failed: { keep: "HistoryDelete deletes the folder of a failed job (HistoryCoordinator.cpp HistoryDelete)" },
   },
@@ -406,12 +519,29 @@ const anyState = (keep: readonly Sent[], del?: readonly Sent[]): Row => ({
 });
 
 /**
- * Every program of the catalog: what removing a download asks it, per state, with the switch off and on.
+ * The programs with more than one list, and where a download stands in them per state. Their stand-ins carry a removal
+ * out, so what counts there is the result: no list has the download any more, and its files are gone or not.
+ */
+const SHELVED = {
+  sabnzbd: { loading: "queue", finished: "history", failed: "history" },
+  nzbget: { loading: "queue", finished: "history", failed: "history" },
+  aria2: { loading: "active", finished: "results", failed: "results" },
+} as const satisfies Partial<Record<ProgramType, Readonly<Record<State, string>>>>;
+type Shelving = keyof typeof SHELVED;
+
+/**
+ * @param type a program type
+ * @returns whether it has more than one list
+ */
+const isShelving = (type: ProgramType): type is Shelving => type in SHELVED;
+
+/**
+ * Every program with one list: what takes a download out of it, per state, with the switch off and on.
  *
  * @param key the download
  * @returns per program type
  */
-function removalOf(key: string): Record<ProgramType, Row> {
+function removalOf(key: string): Record<Exclude<ProgramType, Shelving>, Row> {
   const n = Number(key);
   const cleanup = ask("/downloadsV2/cleanup", [[], [n], "DELETE_ALL", "REMOVE_LINKS_AND_DELETE_FILES", "SELECTED"]);
   const dsDelete = ask("SYNO.DownloadStation.Task delete", { id: key, force_complete: "false" });
@@ -428,31 +558,6 @@ function removalOf(key: string): Record<ProgramType, Row> {
       ask("torrent_remove", { ids: [key], delete_local_data: true }),
     ),
     deluge: anyState(ask("core.remove_torrent", [key, false]), ask("core.remove_torrent", [key, true])),
-    sabnzbd: {
-      loading: {
-        keep: ask("queue.delete", { mode: "queue", name: "delete", value: key }),
-        delete: ask("queue.delete", { mode: "queue", name: "delete", value: key, del_files: "1" }),
-      },
-      finished: { keep: ask("history.delete", { mode: "history", name: "delete", value: key }) },
-      failed: {
-        keep: ask("history.delete", { mode: "history", name: "delete", value: key }),
-        delete: ask("history.delete", { mode: "history", name: "delete", value: key, del_files: "1" }),
-      },
-    },
-    nzbget: {
-      // GroupParkDelete keeps what is loaded, GroupDelete deletes it
-      loading: {
-        keep: ask("editqueue", ["GroupParkDelete", "", [n]]),
-        delete: ask("editqueue", ["GroupDelete", "", [n]]),
-      },
-      finished: { keep: ask("editqueue", ["HistoryDelete", "", [n]]) },
-      failed: { delete: ask("editqueue", ["HistoryDelete", "", [n]]) },
-    },
-    aria2: {
-      loading: { keep: ask("aria2.remove", [key]) },
-      finished: { keep: ask("aria2.removeDownloadResult", [key]) },
-      failed: { keep: ask("aria2.removeDownloadResult", [key]) },
-    },
     pyload: anyState(ask("delete_packages", { package_ids: [n] })),
     // forget keeps the files, delete removes them
     rqbit: anyState(ask(`POST /torrents/${key}/forget`), ask(`POST /torrents/${key}/delete`)),
@@ -485,7 +590,8 @@ function removalOf(key: string): Record<ProgramType, Row> {
 }
 
 /**
- * Puts the downloads where the driver looks for them — the program's last answer, as the driver keeps it.
+ * Puts the downloads where the driver looks for them: into the program's lists, or into its last answer as the driver
+ * keeps it.
  *
  * @param driver a fresh driver
  * @param type its program type
@@ -493,41 +599,16 @@ function removalOf(key: string): Record<ProgramType, Row> {
  * @param keys the downloads
  */
 function place(driver: ProgramDriver, type: ProgramType, state: State, keys: readonly string[]): void {
-  const own = driver as unknown as Record<string, unknown>;
-  const field = <T>(name: string, kind: abstract new (...args: never[]) => T): T => {
-    const value = own[name];
-    need(value instanceof kind, `${type} keeps no ${name}`);
-    return value;
-  };
+  shelf.all.clear();
+  shelf.erased.clear();
   for (const key of keys) {
-    switch (type) {
-      case "aria2":
-        if (state !== "loading") {
-          field("stopped", Set).add(key);
-        }
-        break;
-      case "sabnzbd":
-        if (state === "loading") {
-          field("inQueue", Set).add(key);
-        } else {
-          field("history", Array).push({ nzo_id: key, status: state === "finished" ? "Completed" : "Failed" });
-        }
-        break;
-      case "nzbget":
-        if (state === "loading") {
-          field("inQueue", Set).add(key);
-        } else {
-          const par = state === "finished" ? "SUCCESS" : "FAILURE";
-          field("history", Map).set(key, { Kind: "NZB", DeleteStatus: "NONE", ParStatus: par, UnpackStatus: "NONE" });
-        }
-        break;
-      case "downloadstation": {
-        const status = { loading: "downloading", finished: "finished", failed: "error" }[state];
-        field("tasks", Map).set(key, { id: key, status, row: {} });
-        break;
-      }
-      default:
-        break;
+    if (isShelving(type)) {
+      shelf.all.set(key, { list: SHELVED[type][state], state, deleted: false });
+    } else if (type === "downloadstation") {
+      const tasks = (driver as unknown as Record<string, unknown>).tasks;
+      need(tasks instanceof Map, `${type} keeps no tasks`);
+      const status = { loading: "downloading", finished: "finished", failed: "error" }[state];
+      tasks.set(key, { id: key, status, row: {} });
     }
   }
 }
@@ -593,6 +674,9 @@ interface Press {
   asked: Sent[];
   /** Whether the program was told to remove a download. */
   removes: boolean;
+  /** Of a program with more than one list: the downloads no list has any more after it, and whose files are gone. */
+  gone: string[];
+  erased: string[];
 }
 
 /**
@@ -634,8 +718,11 @@ async function pressAll(
             capabilities: real.capabilities,
             extras: real.extras,
             removable: (key, deleteFiles) => real.removable?.(key, deleteFiles) ?? true,
-            poll: () =>
-              Promise.resolve({
+            poll: async () => {
+              if (isShelving(info.type)) {
+                return real.poll();
+              }
+              return {
                 status: { version: "1", paused: false, downloadBps: 0 },
                 items: listed.map(l => ({
                   ...l,
@@ -647,7 +734,8 @@ async function pressAll(
                   error: "",
                 })),
                 complete: true,
-              }),
+              };
+            },
             command: cmd => {
               removes ||= cmd.kind === "remove";
               return real.command(cmd);
@@ -658,7 +746,8 @@ async function pressAll(
       }
     );
   };
-  const { a, manager } = instance(find, choice.general === undefined ? {} : { deleteFiles: choice.general });
+  const own = instance(find, choice.general === undefined ? {} : { deleteFiles: choice.general });
+  const { a, manager } = own;
   await manager.start([row]);
   await settle();
   need([...a.objects.values()].filter(o => o.type === "channel").length >= listed.length, `${info.type} lists nothing`);
@@ -669,8 +758,19 @@ async function pressAll(
     }
     sent.length = 0;
     removes = false;
+    const before = [...shelf.all.keys()];
+    shelf.erased.clear();
     await manager.onUserWrite(id.slice(`${a.namespace}.`.length), true);
-    presses.push({ id, asked: sent.map(({ method, params }) => ({ method, params })), removes });
+    if (removes && isShelving(info.type)) {
+      await pollAgain(own);
+    }
+    presses.push({
+      id,
+      asked: sent.map(({ method, params }) => ({ method, params })),
+      removes,
+      gone: before.filter(key => !shelf.all.has(key)),
+      erased: [...shelf.erased],
+    });
   }
   return { presses, a };
 }
@@ -695,10 +795,17 @@ async function expectRemoval(info: ProgramInfo, state: State, choice: Choice, fi
     return;
   }
   for (const key of KEYS) {
-    const wanted = removalOf(key)[info.type][state][files];
-    need(wanted, `${where}: neither a request nor a reason is named`);
     // a datapoint of its own: pressed, it takes this download out of the list and no other one
-    const own = presses.filter(p => isDeepStrictEqual(p.asked, wanted)).map(p => p.id);
+    let does: (p: Press) => boolean;
+    if (isShelving(info.type)) {
+      const erased = files === "delete" ? [key] : [];
+      does = p => isDeepStrictEqual([p.gone, p.erased], [[key], erased]);
+    } else {
+      const wanted = removalOf(key)[info.type][state][files];
+      need(wanted, `${where}: neither a request nor a reason is named`);
+      does = p => isDeepStrictEqual(p.asked, wanted);
+    }
+    const own = presses.filter(does).map(p => p.id);
     expect(own, `${where}, download ${key}`).not.toEqual([]);
   }
 }
@@ -709,10 +816,23 @@ const DELETES = CATALOG.filter(p => STATES.some(s => CANNOT[p.type]?.[s]?.delete
 /** One download in every status of the common list. */
 const EVERY_STATUS: readonly Listed[] = STATUSES.map((status, i) => ({ key: String(100 + i), status }));
 
-/** A program whose removal does not depend on where the download stands. */
+/**
+ * @param key the download
+ * @param type a program with one list
+ * @returns what takes the download out of it
+ */
+function rowOf(key: string, type: ProgramType): Row {
+  need(!isShelving(type), `${type} has more than one list`);
+  return removalOf(key)[type];
+}
+
+/** The programs whose removal does not depend on where the download stands. */
 const SAME_EVERYWHERE = CATALOG.filter(p => {
-  const row = removalOf(KEYS[0])[p.type];
-  return CANNOT[p.type] === undefined && STATES.every(s => isDeepStrictEqual(row[s], row.loading));
+  if (isShelving(p.type) || CANNOT[p.type] !== undefined) {
+    return false;
+  }
+  const row = rowOf(KEYS[0], p.type);
+  return STATES.every(s => isDeepStrictEqual(row[s], row.loading));
 });
 
 describe("D-04 removing a download, with its files where the switch says so", () => {
@@ -836,7 +956,7 @@ describe("D-04 removing a download, with its files where the switch says so", ()
       delete before.deleteFiles;
       for (const row of [storedCard(info, undefined), before]) {
         const { presses } = await pressAll(info, "loading", {}, undefined, row);
-        const wanted = removalOf(KEYS[0])[info.type].loading.keep;
+        const wanted = rowOf(KEYS[0], info.type).loading.keep;
         expect(
           presses.some(p => isDeepStrictEqual(p.asked, wanted)),
           info.type,
@@ -850,7 +970,7 @@ describe("D-04 removing a download, with its files where the switch says so", ()
       for (const files of FILES) {
         const { presses } = await pressAll(info, "loading", { general: files === "delete" }, EVERY_STATUS);
         for (const { key, status } of EVERY_STATUS) {
-          const wanted = removalOf(key)[info.type].loading[files];
+          const wanted = rowOf(key, info.type).loading[files];
           expect(
             presses.some(p => isDeepStrictEqual(p.asked, wanted)),
             `${info.type} ${status} ${files}`,

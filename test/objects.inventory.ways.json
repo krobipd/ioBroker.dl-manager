@@ -150,5 +150,119 @@
     },
     "native": {},
     "_id": "dl-manager.0.nzbget-nzbget.downloads.2.remove"
+  },
+  "dl-manager.0.nzbget-nzbget.downloads.5.remove": {
+    "type": "state",
+    "common": {
+      "name": {
+        "de": "big: Aus dem Programm entfernen",
+        "en": "big: Remove from the program",
+        "es": "big: Quitar del programa",
+        "fr": "big: Retirer du programme",
+        "it": "big: Rimuovi dal programma",
+        "nl": "big: Uit het programma verwijderen",
+        "pl": "big: Usuń z programu",
+        "pt": "big: Remover do programa",
+        "ru": "big: Удалить из программы",
+        "uk": "big: Видалити з програми",
+        "zh-cn": "big: 从程序中移除"
+      },
+      "type": "boolean",
+      "role": "button",
+      "read": false,
+      "write": true,
+      "desc": {
+        "de": "Entfernt den Download aus der Liste des Programms; ob auch seine Dateien gelöscht werden, entscheidet der Schalter „Beim Entfernen auch die Dateien löschen“.",
+        "en": "Removes the download from the program's list; whether its files go too, the switch “Also delete the files when removing” decides.",
+        "es": "Quita la descarga de la lista del programa; si también se borran sus archivos lo decide el interruptor «Al quitar, borrar también los archivos».",
+        "fr": "Retire le téléchargement de la liste du programme ; l'interrupteur « Supprimer aussi les fichiers lors du retrait » décide si ses fichiers sont aussi effacés.",
+        "it": "Rimuove il download dall'elenco del programma; se vengono eliminati anche i file lo decide l'interruttore «Alla rimozione elimina anche i file».",
+        "nl": "Verwijdert de download uit de lijst van het programma; of ook de bestanden worden gewist, beslist de schakelaar „Bij verwijderen ook de bestanden wissen”.",
+        "pl": "Usuwa pobieranie z listy programu; czy pliki też zostaną usunięte, decyduje przełącznik „Przy usuwaniu usuwaj też pliki”.",
+        "pt": "Remove o download da lista do programa; se os ficheiros também são apagados, decide o interruptor «Ao remover, apagar também os ficheiros».",
+        "ru": "Удаляет загрузку из списка программы; удалять ли и её файлы, решает переключатель «При удалении также удалять файлы».",
+        "uk": "Видаляє завантаження зі списку програми; чи видаляти також файли, вирішує перемикач «Під час видалення також видаляти файли».",
+        "zh-cn": "从程序列表中移除该下载；是否同时删除其文件，由“移除时同时删除文件”开关决定。"
+      },
+      "def": false
+    },
+    "native": {},
+    "_id": "dl-manager.0.nzbget-nzbget.downloads.5.remove"
+  },
+  "dl-manager.0.nzbget-nzbget.downloads.6.remove": {
+    "type": "state",
+    "common": {
+      "name": {
+        "de": "queued: Aus dem Programm entfernen",
+        "en": "queued: Remove from the program",
+        "es": "queued: Quitar del programa",
+        "fr": "queued: Retirer du programme",
+        "it": "queued: Rimuovi dal programma",
+        "nl": "queued: Uit het programma verwijderen",
+        "pl": "queued: Usuń z programu",
+        "pt": "queued: Remover do programa",
+        "ru": "queued: Удалить из программы",
+        "uk": "queued: Видалити з програми",
+        "zh-cn": "queued: 从程序中移除"
+      },
+      "type": "boolean",
+      "role": "button",
+      "read": false,
+      "write": true,
+      "desc": {
+        "de": "Entfernt den Download aus der Liste des Programms; ob auch seine Dateien gelöscht werden, entscheidet der Schalter „Beim Entfernen auch die Dateien löschen“.",
+        "en": "Removes the download from the program's list; whether its files go too, the switch “Also delete the files when removing” decides.",
+        "es": "Quita la descarga de la lista del programa; si también se borran sus archivos lo decide el interruptor «Al quitar, borrar también los archivos».",
+        "fr": "Retire le téléchargement de la liste du programme ; l'interrupteur « Supprimer aussi les fichiers lors du retrait » décide si ses fichiers sont aussi effacés.",
+        "it": "Rimuove il download dall'elenco del programma; se vengono eliminati anche i file lo decide l'interruttore «Alla rimozione elimina anche i file».",
+        "nl": "Verwijdert de download uit de lijst van het programma; of ook de bestanden worden gewist, beslist de schakelaar „Bij verwijderen ook de bestanden wissen”.",
+        "pl": "Usuwa pobieranie z listy programu; czy pliki też zostaną usunięte, decyduje przełącznik „Przy usuwaniu usuwaj też pliki”.",
+        "pt": "Remove o download da lista do programa; se os ficheiros também são apagados, decide o interruptor «Ao remover, apagar também os ficheiros».",
+        "ru": "Удаляет загрузку из списка программы; удалять ли и её файлы, решает переключатель «При удалении также удалять файлы».",
+        "uk": "Видаляє завантаження зі списку програми; чи видаляти також файли, вирішує перемикач «Під час видалення також видаляти файли».",
+        "zh-cn": "从程序列表中移除该下载；是否同时删除其文件，由“移除时同时删除文件”开关决定。"
+      },
+      "def": false
+    },
+    "native": {},
+    "_id": "dl-manager.0.nzbget-nzbget.downloads.6.remove"
+  },
+  "dl-manager.0.nzbget-nzbget.downloads.7.remove": {
+    "type": "state",
+    "common": {
+      "name": {
+        "de": "stopped: Aus dem Programm entfernen",
+        "en": "stopped: Remove from the program",
+        "es": "stopped: Quitar del programa",
+        "fr": "stopped: Retirer du programme",
+        "it": "stopped: Rimuovi dal programma",
+        "nl": "stopped: Uit het programma verwijderen",
+        "pl": "stopped: Usuń z programu",
+        "pt": "stopped: Remover do programa",
+        "ru": "stopped: Удалить из программы",
+        "uk": "stopped: Видалити з програми",
+        "zh-cn": "stopped: 从程序中移除"
+      },
+      "type": "boolean",
+      "role": "button",
+      "read": false,
+      "write": true,
+      "desc": {
+        "de": "Entfernt den Download aus der Liste des Programms; ob auch seine Dateien gelöscht werden, entscheidet der Schalter „Beim Entfernen auch die Dateien löschen“.",
+        "en": "Removes the download from the program's list; whether its files go too, the switch “Also delete the files when removing” decides.",
+        "es": "Quita la descarga de la lista del programa; si también se borran sus archivos lo decide el interruptor «Al quitar, borrar también los archivos».",
+        "fr": "Retire le téléchargement de la liste du programme ; l'interrupteur « Supprimer aussi les fichiers lors du retrait » décide si ses fichiers sont aussi effacés.",
+        "it": "Rimuove il download dall'elenco del programma; se vengono eliminati anche i file lo decide l'interruttore «Alla rimozione elimina anche i file».",
+        "nl": "Verwijdert de download uit de lijst van het programma; of ook de bestanden worden gewist, beslist de schakelaar „Bij verwijderen ook de bestanden wissen”.",
+        "pl": "Usuwa pobieranie z listy programu; czy pliki też zostaną usunięte, decyduje przełącznik „Przy usuwaniu usuwaj też pliki”.",
+        "pt": "Remove o download da lista do programa; se os ficheiros também são apagados, decide o interruptor «Ao remover, apagar também os ficheiros».",
+        "ru": "Удаляет загрузку из списка программы; удалять ли и её файлы, решает переключатель «При удалении также удалять файлы».",
+        "uk": "Видаляє завантаження зі списку програми; чи видаляти також файли, вирішує перемикач «Під час видалення також видаляти файли».",
+        "zh-cn": "从程序列表中移除该下载；是否同时删除其文件，由“移除时同时删除文件”开关决定。"
+      },
+      "def": false
+    },
+    "native": {},
+    "_id": "dl-manager.0.nzbget-nzbget.downloads.7.remove"
   }
 }

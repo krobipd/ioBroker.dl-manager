@@ -32,6 +32,8 @@ interface FakeDriver extends ProgramDriver {
   commands: Command[];
   closed: boolean;
   cfg: ProgramConfig;
+  /** What the manager handed it. */
+  deps: DriverDeps;
 }
 
 /** How each configured program behaves, by host. */
@@ -92,6 +94,7 @@ function world(
         commands: [],
         closed: false,
         cfg,
+        deps,
         poll: () => {
           d.polls++;
           deps.onDeviceId?.(`id-of-${cfg.host}`);
@@ -1114,6 +1117,20 @@ describe("ProgramManager — user writes", () => {
     const before = w.a.logs.length;
     await m.onUserWrite("qbittorrent-a.paused", true);
     expect(w.a.logs.slice(before)).toEqual([]);
+  });
+});
+
+describe("what a driver remembers", () => {
+  it("lies in the program's own device, each kind in its object", async () => {
+    const w = world({ a: { snapshot: snap(0, [item("d1", "downloading")]) } });
+    await w.manager().start([row("aria2", "a", "a")]);
+    const [{ deps }] = w.drivers;
+    await deps.pauseStore?.save({ paused: true, keys: ["d1"] });
+    await deps.removalStore?.save({ session: "s1", taken: ["d1"], asked: [] });
+    expect(w.a.objects.get(`${NS}.aria2-a.paused`)?.native).toMatchObject({ emulatedPause: { keys: ["d1"] } });
+    expect(w.a.objects.get(`${NS}.aria2-a.downloads`)?.native).toMatchObject({
+      ownRemovals: { session: "s1", taken: ["d1"], asked: [] },
+    });
   });
 });
 

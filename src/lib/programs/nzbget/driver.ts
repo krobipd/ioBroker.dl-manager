@@ -14,6 +14,13 @@ import { NzbClient } from "./client";
 import { toSnapshot } from "./map";
 import { asRecords, asText, toKiB } from "../../core/units";
 
+/**
+ * The states of a queued job a removal reaches. In every other one NZBGet post-processes it: the job has its `PostInfo`
+ * (XmlRpc.cpp `DetectStatus`), and with it no delete action takes it out of the queue (PrePostProcessor.cpp
+ * `DownloadQueueUpdate`, NZBGet 24.8 and 26.3).
+ */
+const REMOVABLE: ReadonlySet<string> = new Set(["QUEUED", "PAUSED", "DOWNLOADING", "FETCHING"]);
+
 /** Download a failed job again (`HistoryRedownload`). */
 const EXTRAS: readonly ExtraDefinition[] = [RETRY_EXTRA];
 
@@ -34,7 +41,8 @@ export class NzbDriver implements ProgramDriver {
   public readonly extras = EXTRAS;
   private readonly client: NzbClient;
   private readonly version = new ProgramVersion();
-  private inQueue = new Set<string>();
+  /** The queued jobs of the last answer, by NZBID. */
+  private queue = new Map<string, Record<string, unknown>>();
   /** The history entries of the last answer, by NZBID. */
   private history = new Map<string, Record<string, unknown>>();
 
@@ -67,24 +75,36 @@ export class NzbDriver implements ProgramDriver {
     const history = await this.client.call("history", [false]);
     // toSnapshot refuses a list out of shape — the queue is taken only from an answer it accepted
     const snapshot = toSnapshot(version, status, groups, history, m => this.deps.log.debug(m));
-    this.inQueue = new Set(asRecords(groups).map(g => String(g.NZBID)));
+    this.queue = new Map(asRecords(groups).map(g => [String(g.NZBID), g]));
     this.history = new Map(asRecords(history).map(h => [String(h.NZBID), h]));
     return snapshot;
   }
 
   /**
-   * The edit action that removes a download as asked (core decisions D-04 and D-13). In the queue GroupParkDelete keeps
-   * what the job loaded and GroupDelete deletes it (QueueEditor.cpp `EditGroup`, `SetCleanupDisk`). From the history
-   * HistoryDelete deletes the folder of a job that was deleted or failed its repair or unpack, and keeps every other's
-   * (HistoryCoordinator.cpp `HistoryDelete`); a URL entry loaded nothing. What NZBGet cannot remove as asked is refused.
+   * The edit actions that remove a download as asked, so that neither the queue nor the history lists it any more (core
+   * decisions D-04 and D-13). Out of the queue only GroupFinalDelete leaves no history entry, and it deletes what the job
+   * loaded (QueueEditor.cpp `EditGroup`, `SetAvoidHistory`, `SetCleanupDisk`). GroupParkDelete would keep the files, but
+   * its history entry goes only together with them. A link NZBGet has not fetched yet loaded nothing, but it becomes a
+   * loading job under the same id (QueueCoordinator.cpp `AddNzbFileToQueue`), so it is treated alike; while it waits it
+   * goes into the history whatever the action (UrlCoordinator.cpp `DeleteQueueEntry`) and is deleted there. From the
+   * history HistoryDelete deletes the folder of a job that was deleted or failed its repair or unpack, and keeps every
+   * other's (HistoryCoordinator.cpp `HistoryDelete`); a URL entry loaded nothing. What NZBGet cannot remove as asked is
+   * refused.
    *
    * @param key the NZBID
    * @param deleteFiles the files go too
-   * @returns the edit action, or why NZBGet cannot remove the job as asked
+   * @returns the edit actions, or why NZBGet cannot remove the job as asked
    */
-  private removal(key: string, deleteFiles: boolean): { action: string } | { refused: string } {
-    if (this.inQueue.has(key)) {
-      return { action: deleteFiles ? "GroupDelete" : "GroupParkDelete" };
+  private removal(key: string, deleteFiles: boolean): { actions: readonly string[] } | { refused: string } {
+    const job = this.queue.get(key);
+    if (job) {
+      if (!REMOVABLE.has(asText(job.Status))) {
+        return { refused: "NZBGet removes no download while it post-processes it" };
+      }
+      if (!deleteFiles) {
+        return { refused: "NZBGet keeps the files of an unfinished download only in its history" };
+      }
+      return { actions: asText(job.Kind) === "URL" ? ["GroupFinalDelete", "HistoryDelete"] : ["GroupFinalDelete"] };
     }
     const entry = this.history.get(key);
     if (!entry) {
@@ -102,7 +122,7 @@ export class NzbDriver implements ProgramDriver {
         return { refused: "NZBGet does not delete the files of a finished download" };
       }
     }
-    return { action: "HistoryDelete" };
+    return { actions: ["HistoryDelete"] };
   }
 
   /**
@@ -111,7 +131,7 @@ export class NzbDriver implements ProgramDriver {
    * @returns whether removing it reaches what core decision D-04 asks, as NZBGet's last answer stands
    */
   public removable(key: string, deleteFiles: boolean): boolean {
-    return "action" in this.removal(key, deleteFiles);
+    return "actions" in this.removal(key, deleteFiles);
   }
 
   /** @param cmd the command */
@@ -120,7 +140,7 @@ export class NzbDriver implements ProgramDriver {
     switch (cmd.kind) {
       case "pause":
       case "resume":
-        if (!this.inQueue.has(cmd.key)) {
+        if (!this.queue.has(cmd.key)) {
           throw new ProtocolError("nzbget: only a job in the queue can be paused or resumed");
         }
         await this.client.call("editqueue", [cmd.kind === "pause" ? "GroupPause" : "GroupResume", "", id(cmd.key)]);
@@ -130,7 +150,10 @@ export class NzbDriver implements ProgramDriver {
         if ("refused" in removal) {
           throw new RefusedError(removal.refused);
         }
-        await this.client.call("editqueue", [removal.action, "", id(cmd.key)]);
+        for (const action of removal.actions) {
+          // an action that finds nothing answers false and is no failure
+          await this.client.call("editqueue", [action, "", id(cmd.key)]);
+        }
         return;
       }
       case "add":
