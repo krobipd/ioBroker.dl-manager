@@ -26,18 +26,6 @@ const { DownloadManagerAdapter } = mainModule as unknown as {
   DownloadManagerAdapter: new (options: object, find: (type: string) => ProgramEntry | undefined) => FakeAdapter;
 };
 
-/**
- * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
- *
- * @param ok what has to hold for the guard to run
- * @param what what is missing otherwise
- */
-function need(ok: unknown, what: string): asserts ok {
-  if (!ok) {
-    throw new Error(`the guard cannot run: ${what}`);
-  }
-}
-
 const json = (file: string): Record<string, unknown> =>
   JSON.parse(readFileSync(join(process.cwd(), file), "utf8")) as Record<string, unknown>;
 const page = json("admin/jsonConfig.json").items as Record<string, Record<string, unknown>>;
@@ -275,10 +263,11 @@ describe("D-06 scope and number per program decide which downloads stand in the 
   });
 
   it("takes the scope and the number from the instance's settings", async () => {
-    const lists = { a: [item("done", "completed", 3), item("old", "queued", 1), item("new", "queued", 2)] };
+    const waiting = [item("old", "queued", 1), item("new", "queued", 2)];
+    const lists = { a: [item("done", "completed", 3), item("seed", "seeding", 4), ...waiting] };
     const shown = (config: Record<string, unknown>): Promise<unknown[]> => started(lists, config);
-    const all = await shown({ treeScope: "all", maxDownloads: 0 });
-    need(all.length === 3, "the started adapter shows no downloads");
+    expect(await shown({ treeScope: "all", maxDownloads: 0 })).toEqual(["done", "new", "old", "seed"]);
+    expect(await shown({ treeScope: "withoutCompleted", maxDownloads: 0 })).toEqual(["new", "old", "seed"]);
     expect(await shown({ treeScope: "unfinished", maxDownloads: 0 })).toEqual(["new", "old"]);
     expect(await shown({ treeScope: "unfinished", maxDownloads: 1 })).toEqual(["new"]);
   });

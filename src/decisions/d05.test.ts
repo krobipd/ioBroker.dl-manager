@@ -166,6 +166,8 @@ interface Instance {
   manager: ProgramManager;
   /** How long each program waits for its next poll. */
   waits: number[];
+  /** The next polls, run by hand. */
+  planned: (() => void)[];
   /** Every problem reported to the user, title and action. */
   problems: string[];
 }
@@ -178,18 +180,25 @@ interface Instance {
 function instance(find: (type: string) => ProgramEntry | undefined, opts: Partial<ManagerOptions> = {}): Instance {
   const a = new Memory();
   const waits: number[] = [];
+  const planned: (() => void)[] = [];
   const problems: string[] = [];
   const manager = new ProgramManager(
     {
       adapter: a,
-      timers: { setTimeout: (_fn: () => void, ms: number) => void waits.push(ms), clearTimeout: () => undefined },
+      timers: {
+        setTimeout: (fn: () => void, ms: number): undefined => {
+          waits.push(ms);
+          planned.push(fn);
+        },
+        clearTimeout: () => undefined,
+      },
       find,
       problems: { report: (_key, title, action) => void problems.push(`${title} ${action}`), forget: () => undefined },
       moveDevice: () => Promise.resolve(),
     },
     { intervalMs: 10_000, scope: "all", limit: 0, ...opts },
   );
-  return { a, manager, waits, problems };
+  return { a, manager, waits, planned, problems };
 }
 
 /** Lets everything under way end. */
@@ -359,7 +368,7 @@ describe("D-05 what is the same for all downloads is set once for the whole inst
   it("lets the user set at a download or a program only what acts on this download or this program", async () => {
     const got: { type: string; cmd: Command }[] = [];
     // every program in one instance, each with two loading downloads
-    const { a, manager } = instance(type => {
+    const { a, manager, planned } = instance(type => {
       const real = DRIVERS.get(type);
       return (
         real && {
@@ -387,6 +396,9 @@ describe("D-05 what is the same for all downloads is set once for the whole inst
     await manager.start(
       CATALOG.map(({ type }) => ({ id: `${type}-nas`, type, name: type, host: `${type}.example`, username: "u" })),
     );
+    await settle();
+    // no rule says when the first poll comes
+    planned.splice(0).forEach(poll => poll());
     await settle();
     let sent = 0;
     for (const [type, driver] of DRIVERS) {

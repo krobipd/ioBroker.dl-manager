@@ -59,6 +59,8 @@ interface Shelved {
   state: "loading" | "finished" | "failed";
   /** The program lists it as deleted. */
   deleted: boolean;
+  /** A link NZBGet has not fetched yet. */
+  link?: boolean;
 }
 /** The downloads of a program with more than one list, and what it did with the files of those it lists no more. */
 const shelf = vi.hoisted(() => ({
@@ -151,8 +153,15 @@ vi.mock("../lib/programs/nzbget/client", () => ({
         NZBID: Number(key),
         NZBName: key,
         Name: key,
-        Kind: "NZB",
-        Status: d.list === "queue" ? "DOWNLOADING" : d.deleted ? "DELETED/MANUAL" : NZB_ENDS[d.state].Status,
+        Kind: d.link ? "URL" : "NZB",
+        Status:
+          d.list === "queue"
+            ? d.link
+              ? "QUEUED"
+              : "DOWNLOADING"
+            : d.deleted
+              ? "DELETED/MANUAL"
+              : NZB_ENDS[d.state].Status,
         DeleteStatus: d.deleted ? "MANUAL" : "NONE",
         ParStatus: NZB_ENDS[d.state].ParStatus,
         UnpackStatus: "NONE",
@@ -164,7 +173,8 @@ vi.mock("../lib/programs/nzbget/client", () => ({
         if (action === "GroupParkDelete" || action === "GroupDelete") {
           shelf.move("queue", String(id), "history", action === "GroupDelete");
         } else if (action === "GroupFinalDelete") {
-          shelf.move("queue", String(id), null, true);
+          // UrlCoordinator.cpp DeleteQueueEntry: a waiting link goes into the history whatever the action
+          shelf.move("queue", String(id), d?.link ? "history" : null, true);
         } else if (action === "HistoryDelete") {
           // HistoryCoordinator.cpp HistoryDelete: the folder of a deleted or failed job goes with its entry
           shelf.move("history", String(id), null, d?.deleted === true || d?.state === "failed");
@@ -596,14 +606,14 @@ function removalOf(key: string): Record<Exclude<ProgramType, Shelving>, Row> {
  * @param driver a fresh driver
  * @param type its program type
  * @param state where the downloads stand
- * @param keys the downloads
+ * @param listed the downloads
  */
-function place(driver: ProgramDriver, type: ProgramType, state: State, keys: readonly string[]): void {
+function place(driver: ProgramDriver, type: ProgramType, state: State, listed: readonly Listed[]): void {
   shelf.all.clear();
   shelf.erased.clear();
-  for (const key of keys) {
+  for (const { key, link } of listed) {
     if (isShelving(type)) {
-      shelf.all.set(key, { list: SHELVED[type][state], state, deleted: false });
+      shelf.all.set(key, { list: SHELVED[type][state], state, deleted: false, link });
     } else if (type === "downloadstation") {
       const tasks = (driver as unknown as Record<string, unknown>).tasks;
       need(tasks instanceof Map, `${type} keeps no tasks`);
@@ -656,7 +666,7 @@ function storedCard(info: ProgramInfo, choice: boolean | undefined): Record<stri
 const KEYS = ["42", "43"];
 
 /** A download in the program's list. */
-type Listed = Pick<DownloadItem, "key" | "status">;
+type Listed = Pick<DownloadItem, "key" | "status"> & Pick<Shelved, "link">;
 /** The download's status in the common list, per state. */
 const STATUS_OF: Readonly<Record<State, Status>> = { loading: "downloading", finished: "completed", failed: "failed" };
 
@@ -707,12 +717,7 @@ async function pressAll(
         needs: [],
         create: (cfg, deps): ProgramDriver => {
           const real = entry.create(cfg, deps);
-          place(
-            real,
-            info.type,
-            state,
-            listed.map(l => l.key),
-          );
+          place(real, info.type, state, listed);
           return {
             type,
             capabilities: real.capabilities,
@@ -850,6 +855,22 @@ describe("D-04 removing a download, with its files where the switch says so", ()
         await expectRemoval(info, state, { general: true }, "delete");
       }
     }
+  });
+
+  it("takes a link NZBGet has not fetched yet out of every list of the program too", async () => {
+    const nzbget = CATALOG.find(p => p.type === "nzbget");
+    need(nzbget, "the catalog has no NZBGet");
+    const links = KEYS.map((key): Listed => ({ key, status: "queued", link: true }));
+    const on = await pressAll(nzbget, "loading", { general: true }, links);
+    for (const key of KEYS) {
+      expect(
+        on.presses.filter(p => isDeepStrictEqual(p.gone, [key])).map(p => p.id),
+        `the link ${key}`,
+      ).not.toEqual([]);
+    }
+    // with the switch off it need not be offered (D-13), but what is offered takes the link out as well
+    const off = await pressAll(nzbget, "loading", { general: false }, links);
+    expect(off.presses.filter(p => p.removes && p.gone.length !== 1).map(p => p.id)).toEqual([]);
   });
 
   it("asks the question with a switch in the admin, in general and on the card of every program that can delete", () => {

@@ -1454,18 +1454,23 @@ interface Item {
   max?: number;
 }
 
+/** The values core decision D-06 names for a setting — they stand also when the settings page does not offer them. */
+const NAMED: Readonly<Record<string, readonly unknown[]>> = { treeScope: ["all", "withoutCompleted", "unfinished"] };
+
 /**
+ * @param key the setting
  * @param now the value of a new instance
  * @param item the setting's field on the settings page, if it has one
  * @returns the other values the user can give it
  */
-function otherValues(now: unknown, item: Item | undefined): unknown[] {
+function otherValues(key: string, now: unknown, item: Item | undefined): unknown[] {
   if (typeof now === "number" || item?.type === "number") {
     const [min, max] = [item?.min ?? 0, item?.max ?? 1000];
     return [min, min + 1, max].filter(v => v !== now);
   }
-  if (item?.options) {
-    return item.options.map(o => o.value).filter(v => v !== now);
+  const choices = [...(NAMED[key] ?? []), ...(item?.options ?? []).map(o => o.value)];
+  if (choices.length) {
+    return [...new Set(choices)].filter(v => v !== now);
   }
   return typeof now === "string" ? [`1${now}`] : item === undefined || item.type === "checkbox" ? [now !== true] : [];
 }
@@ -1660,7 +1665,7 @@ describe("D-13 what the user does has the same result at every program", () => {
 
   const { items } = read("admin/jsonConfig.json") as { items: Record<string, Item> };
   const settings = [...new Set([...Object.keys(native), ...Object.keys(items), "addResumes"])].flatMap(key =>
-    otherValues(native[key], items[key]).map(value => ({ key, value })),
+    otherValues(key, native[key], items[key]).map(value => ({ key, value })),
   );
   it.each(settings)(
     "offers the setting $key on the settings page if it changes what the downloads do, and it works at no program alone: $value",
