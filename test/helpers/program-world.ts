@@ -793,68 +793,6 @@ export class TblClient {
   public close(): void {}
 }
 
-/** Flood, before Deluge — the backend whose gateway leaves the most to tell apart. */
-export class FloodClient {
-  /** @returns Flood's version */
-  public version(): Promise<string | null> {
-    return resolve("4.20.1");
-  }
-
-  /**
-   * @param method the HTTP method
-   * @param path the call
-   * @param json its body
-   * @param json.hashes the torrents
-   * @returns the answer
-   */
-  public send(method: string, path: string, json?: { hashes?: string[] }): Promise<unknown> {
-    const words: Partial<Record<Situation, string[]>> = {
-      loading: ["downloading", "warning"],
-      stalled: ["downloading", "inactive", "warning"],
-      metadata: ["downloading", "inactive"],
-      checking: ["checking"],
-      queued: ["downloading", "queued"],
-      stopped: ["stopped"],
-      finished: ["stopped", "complete"],
-      seeding: ["seeding", "complete"],
-      postprocessing: ["error"],
-      failed: ["error"],
-    };
-    if (path === "/client/settings") {
-      const limits = { throttleGlobalDownSpeed: -1, throttleGlobalUpSpeed: -1 };
-      return resolve({ ...limits, networkMaxOpenFiles: -1, piecesMemoryMax: -1 });
-    }
-    if (method === "GET") {
-      const torrent = (f: Facts): Record<string, unknown> => ({
-        hash: f.key,
-        name: f.key,
-        status: say("flood", f, words),
-        percentComplete: f.size ? (100 * f.done) / f.size : 0,
-        sizeBytes: f.size,
-        bytesDone: f.done,
-        downRate: f.down,
-        upRate: f.up,
-        eta: f.eta,
-        ratio: f.done ? f.ratio : -1,
-        message: f.s === "failed" ? "Disk full" : f.s === "loading" || f.s === "stalled" ? "Tracker gone" : "OK",
-        dateAdded: ADDED_S,
-        dateFinished: FINISHED_S,
-        tags: [],
-      });
-      return resolve({ torrents: Object.fromEntries(facts().map(f => [f.key, torrent(f)])) });
-    }
-    if (path === "/torrents/stop") {
-      world.stop(...(json?.hashes ?? []));
-    } else if (path === "/torrents/start") {
-      world.start(...(json?.hashes ?? []));
-    }
-    return resolve({});
-  }
-
-  /** Nothing is open. */
-  public close(): void {}
-}
-
 /**
  * @param f a download
  * @param bits its status bits

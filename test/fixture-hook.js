@@ -329,32 +329,6 @@ function tribler(url, init) {
   return json(body("tribler", "8.4.2", "commands", "patch-resume"));
 }
 
-// ---- Flood 4.16.4 in front of qBittorrent (REST, the session in the cookie jwt) ----
-// `missing` is the state with the most statuses at once: downloading, waiting, seeding, stopped, failed — `transfer` is
-// that state with traffic both ways (the peer leeches `check`), so every speed tells its unit
-const FL_READS = {
-  "GET /api/openapi.json": ["auth", "openapi"],
-  "GET /api/torrents": ["transfer", "torrents"],
-  // the limits come from `limited`: that recording differs from `missing` only in them (unit-value needs a set limit)
-  "GET /api/client/settings": ["limited", "settings"],
-};
-function flood(url, init) {
-  const method = init.method ?? "GET";
-  if (url.pathname === "/api/auth/authenticate") {
-    return REJECTED
-      ? json(body("flood", "4.16.4-qbittorrent", "auth", "authenticate-wrong"), 401)
-      : json(body("flood", "4.16.4-qbittorrent", "auth", "authenticate-ok"), 200, {
-          "set-cookie": "jwt=fixture; HttpOnly",
-        });
-  }
-  const r = FL_READS[`${method} ${url.pathname}`];
-  if (r) return json(body("flood", "4.16.4-qbittorrent", r[0], r[1]));
-  // an add names no hash for a magnet (recorded 202 []); stop, start, delete and the settings write answer nothing
-  if (url.pathname === "/api/torrents/add-urls")
-    return json(body("flood", "4.16.4-qbittorrent", "commands", "add-urls-magnet"), 202);
-  return text("");
-}
-
 // ---- Download Station 4.1-5012 on DSM 7.2.2 (Synology Web API: query.cgi, a login, form POSTs with the session) ----
 // No recording: live captures of cmeans/mcp-synology, test data of py-synologydsm-api and the task list of synodl's test
 // server (test/fixtures/downloadstation/SOURCES.md). A command per id answers each id it was given: the recorded code for dbid_1 and dbid_2, 0 for any other.
@@ -524,7 +498,6 @@ const ROUTES = {
   "rqbit.local": rqbit,
   "rtorrent.local": rtorrent,
   "tribler.local": tribler,
-  "flood.local": flood,
   "vuze.local": vuze,
   "utorrent.local": utorrent,
   "downloadstation.local": downloadstation,

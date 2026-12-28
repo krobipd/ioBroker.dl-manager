@@ -154,7 +154,6 @@ const PROGRAM_ROWS = [
   ["rqbit", "rqbit", { host: "rqbit.local", port: 3030, username: "admin", password: "fixture" }],
   ["rtorrent", "rTorrent", { host: "rtorrent.local", port: 8080, username: "admin", password: "fixture" }],
   ["tribler", "Tribler", { host: "tribler.local", port: 20100, apiKey: "fixture" }],
-  ["flood", "Flood", { host: "flood.local", port: 3000, username: "admin", password: "fixture" }],
   ["vuze", "Vuze", { host: "vuze.local", port: 9091, username: "admin", password: "fixture" }],
   ["utorrent", "µTorrent", { host: "utorrent.local", port: 8080, username: "admin", password: "fixture" }],
   ["hadouken", "Hadouken", { host: "hadouken.local", port: 7070, username: "admin", password: "fixture" }],
@@ -363,7 +362,8 @@ async function restoreMaskedSecrets(harness) {}
  * every row sealed — `{ "$encrypted": <cipher of the text as JSON> }`, an empty one too, the cipher the installation
  * secret makes the way js-controller's encrypt does (aes-192-cbc, `$/aes-192-cbc:<iv>:<cipher>`). `call-budget.json`:
  * the places of the calls that still count, none for an installation that stood still for a minute. Without the
- * programs the start would remove every seeded device, which no real installation does.
+ * programs the start would remove every seeded device, which no real installation does. The Flood card is one 0.5.0
+ * offered and this release retires: its row stays until the user deletes the card, its device goes at the start.
  *
  * @param {import("@iobroker/testing").IntegrationTestHarness} harness
  * @param {object} previous the previous release's dump
@@ -377,9 +377,11 @@ async function seedInstanceData(harness, previous) {
     const sealed = Buffer.concat([cipher.update(JSON.stringify(plain)), cipher.final()]).toString("hex");
     return { $encrypted: `$/aes-192-cbc:${iv.toString("hex")}:${sealed}` };
   };
-  const rows = FIXTURE_NATIVE.programs.map(({ key: _key, ...row }, i) => ({
+  const [first] = FIXTURE_NATIVE.programs;
+  const flood = { ...first, type: "flood", name: "Flood", host: "flood.local", port: 3000, username: "admin" };
+  const rows = [...FIXTURE_NATIVE.programs, flood].map(({ key: _key, ...row }, i) => ({
     ...row,
-    id: DEVICES[i],
+    id: DEVICES[i] ?? "flood-flood",
     ...(row.host ? {} : { deviceId: "dev1" }),
     ...Object.fromEntries(SECRET_ROW_FIELDS.map(field => [field, seal(row[field])])),
   }));

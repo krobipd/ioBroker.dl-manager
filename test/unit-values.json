@@ -169,20 +169,9 @@
   },
   "downloadstation-downloadstation.downloadSpeed": {
     "id": "downloadstation-downloadstation.downloadSpeed",
-    "computed": {
-      "sum": [
-        {
-          "recorded": 0,
-          "unit": "B/s",
-          "file": "test/fixtures/downloadstation/4.1-5012/running/list.json"
-        },
-        {
-          "recorded": 121021,
-          "unit": "B/s",
-          "file": "test/fixtures/downloadstation/synodl/transfer/list.json"
-        }
-      ]
-    }
+    "recorded": 121021,
+    "unit": "B/s",
+    "file": "test/fixtures/downloadstation/synodl/transfer/list.json"
   },
   "downloadstation-downloadstation.downloads.*.downloaded": {
     "id": "downloadstation-downloadstation.downloads.4.downloaded",
@@ -264,11 +253,6 @@
         {
           "recorded": 0,
           "unit": "B/s",
-          "file": "test/fixtures/downloadstation/4.1-5012/running/list.json"
-        },
-        {
-          "recorded": 0,
-          "unit": "B/s",
           "file": "test/fixtures/downloadstation/synodl/transfer/list.json"
         },
         {
@@ -280,119 +264,6 @@
           "recorded": 923,
           "unit": "B/s",
           "file": "test/fixtures/downloadstation/synodl/transfer/list.json"
-        }
-      ]
-    }
-  },
-  "flood-flood.downloadSpeed": {
-    "id": "flood-flood.downloadSpeed",
-    "computed": {
-      "sum": [
-        {
-          "recorded": 0,
-          "unit": "B/s",
-          "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-        },
-        {
-          "recorded": 0,
-          "unit": "B/s",
-          "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-        },
-        {
-          "recorded": 163360,
-          "unit": "B/s",
-          "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-        }
-      ]
-    }
-  },
-  "flood-flood.downloads.*.downloaded": {
-    "id": "flood-flood.downloads.3232883d.downloaded",
-    "recorded": 1073741824,
-    "unit": "B",
-    "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-  },
-  "flood-flood.downloads.*.eta": {
-    "id": "flood-flood.downloads.f810fabf.eta",
-    "recorded": 177,
-    "unit": "s",
-    "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-  },
-  "flood-flood.downloads.*.progress": {
-    "id": "flood-flood.downloads.f810fabf.progress",
-    "computed": {
-      "quotient": [
-        {
-          "recorded": 5390336,
-          "unit": "B",
-          "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-        },
-        {
-          "recorded": 33554432,
-          "unit": "B",
-          "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-        }
-      ]
-    }
-  },
-  "flood-flood.downloads.*.size": {
-    "id": "flood-flood.downloads.3232883d.size",
-    "recorded": 1073741824,
-    "unit": "B",
-    "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-  },
-  "flood-flood.downloads.*.speed": {
-    "id": "flood-flood.downloads.f810fabf.speed",
-    "recorded": 163360,
-    "unit": "B/s",
-    "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-  },
-  "flood-flood.downloads.*.uploadSpeed": {
-    "id": "flood-flood.downloads.3232883d.uploadSpeed",
-    "recorded": 175478,
-    "unit": "B/s",
-    "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-  },
-  "flood-flood.speedLimit": {
-    "id": "flood-flood.speedLimit",
-    "recorded": 102400,
-    "unit": "B/s",
-    "file": "test/fixtures/flood/4.16.4-qbittorrent/limited/settings.json"
-  },
-  "flood-flood.uploadLimit": {
-    "id": "flood-flood.uploadLimit",
-    "recorded": 51200,
-    "unit": "B/s",
-    "file": "test/fixtures/flood/4.16.4-qbittorrent/limited/settings.json"
-  },
-  "flood-flood.uploadSpeed": {
-    "id": "flood-flood.uploadSpeed",
-    "computed": {
-      "sum": [
-        {
-          "recorded": 0,
-          "unit": "B/s",
-          "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-        },
-        {
-          "recorded": 175478,
-          "unit": "B/s",
-          "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-        },
-        {
-          "recorded": 0,
-          "unit": "B/s",
-          "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-        },
-        {
-          "recorded": 0,
-          "unit": "B/s",
-          "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-        },
-        {
-          "recorded": 0,
-          "unit": "B/s",
-          "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
         }
       ]
     }
@@ -712,20 +583,9 @@
   },
   "hadouken-hadouken.downloadSpeed": {
     "id": "hadouken-hadouken.downloadSpeed",
-    "computed": {
-      "sum": [
-        {
-          "recorded": 0,
-          "unit": "B/s",
-          "file": "test/fixtures/hadouken/5.2.0/transfer/list.json"
-        },
-        {
-          "recorded": 237124,
-          "unit": "B/s",
-          "file": "test/fixtures/hadouken/5.2.0/transfer/list.json"
-        }
-      ]
-    }
+    "recorded": 237124,
+    "unit": "B/s",
+    "file": "test/fixtures/hadouken/5.2.0/transfer/list.json"
   },
   "hadouken-hadouken.downloads.*.downloaded": {
     "id": "hadouken-hadouken.downloads.3232883d.downloaded",
@@ -790,11 +650,6 @@
     "id": "hadouken-hadouken.uploadSpeed",
     "computed": {
       "sum": [
-        {
-          "recorded": 0,
-          "unit": "B/s",
-          "file": "test/fixtures/hadouken/5.2.0/transfer/list.json"
-        },
         {
           "recorded": 0,
           "unit": "B/s",
@@ -1429,37 +1284,9 @@
           "file": "test/fixtures/deluge/2.2.0/transfer/update-ui.json"
         },
         {
-          "sum": [
-            {
-              "recorded": 0,
-              "unit": "B/s",
-              "file": "test/fixtures/downloadstation/4.1-5012/running/list.json"
-            },
-            {
-              "recorded": 121021,
-              "unit": "B/s",
-              "file": "test/fixtures/downloadstation/synodl/transfer/list.json"
-            }
-          ]
-        },
-        {
-          "sum": [
-            {
-              "recorded": 0,
-              "unit": "B/s",
-              "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-            },
-            {
-              "recorded": 0,
-              "unit": "B/s",
-              "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-            },
-            {
-              "recorded": 163360,
-              "unit": "B/s",
-              "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-            }
-          ]
+          "recorded": 121021,
+          "unit": "B/s",
+          "file": "test/fixtures/downloadstation/synodl/transfer/list.json"
         },
         {
           "sum": [
@@ -1586,18 +1413,9 @@
           ]
         },
         {
-          "sum": [
-            {
-              "recorded": 0,
-              "unit": "B/s",
-              "file": "test/fixtures/hadouken/5.2.0/transfer/list.json"
-            },
-            {
-              "recorded": 237124,
-              "unit": "B/s",
-              "file": "test/fixtures/hadouken/5.2.0/transfer/list.json"
-            }
-          ]
+          "recorded": 237124,
+          "unit": "B/s",
+          "file": "test/fixtures/hadouken/5.2.0/transfer/list.json"
         },
         {
           "recorded": 1021506,
@@ -1715,11 +1533,6 @@
             {
               "recorded": 0,
               "unit": "B/s",
-              "file": "test/fixtures/downloadstation/4.1-5012/running/list.json"
-            },
-            {
-              "recorded": 0,
-              "unit": "B/s",
               "file": "test/fixtures/downloadstation/synodl/transfer/list.json"
             },
             {
@@ -1731,35 +1544,6 @@
               "recorded": 923,
               "unit": "B/s",
               "file": "test/fixtures/downloadstation/synodl/transfer/list.json"
-            }
-          ]
-        },
-        {
-          "sum": [
-            {
-              "recorded": 0,
-              "unit": "B/s",
-              "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-            },
-            {
-              "recorded": 175478,
-              "unit": "B/s",
-              "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-            },
-            {
-              "recorded": 0,
-              "unit": "B/s",
-              "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-            },
-            {
-              "recorded": 0,
-              "unit": "B/s",
-              "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
-            },
-            {
-              "recorded": 0,
-              "unit": "B/s",
-              "file": "test/fixtures/flood/4.16.4-qbittorrent/transfer/torrents.json"
             }
           ]
         },
@@ -1889,11 +1673,6 @@
         },
         {
           "sum": [
-            {
-              "recorded": 0,
-              "unit": "B/s",
-              "file": "test/fixtures/hadouken/5.2.0/transfer/list.json"
-            },
             {
               "recorded": 0,
               "unit": "B/s",

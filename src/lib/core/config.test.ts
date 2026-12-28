@@ -82,6 +82,23 @@ describe("parsePrograms", () => {
     expect(row.problem).toBe("unknown program type: emule");
   });
 
+  it("reads a retired program as one that never runs, whether its card was on or off", () => {
+    const rows = parsePrograms(
+      [
+        { enabled: true, type: "flood", id: "flood-nas", name: "Flood", host: "h", port: 3000 },
+        { enabled: false, type: "flood", id: "flood-old", host: "h2" },
+        { enabled: true, type: "sabnzbd", id: "sabnzbd-nas", host: "h", port: 3000, apiKey: "k" },
+      ],
+      find,
+    );
+    expect(rows.map(r => [r.id, r.enabled, r.problem, r.retired?.label, r.entry?.type])).toEqual([
+      ["flood-nas", false, "", "Flood", undefined],
+      ["flood-old", false, "", "Flood", undefined],
+      // its address is free for the program that takes its place
+      ["sabnzbd-nas", true, "", undefined, "sabnzbd"],
+    ]);
+  });
+
   it("takes a row without a stored id by the id it had up to 0.2.0, and ignores a hand-edited id that is no id", () => {
     const rows = parsePrograms(
       [

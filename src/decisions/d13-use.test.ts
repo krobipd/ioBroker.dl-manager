@@ -107,7 +107,6 @@ vi.mock("../lib/programs/pyload/client", mocked("PyClient"));
 vi.mock("../lib/programs/rqbit/client", mocked("RqClient"));
 vi.mock("../lib/programs/rtorrent/client", mocked("RtClient"));
 vi.mock("../lib/programs/tribler/client", mocked("TblClient"));
-vi.mock("../lib/programs/flood/client", mocked("FloodClient"));
 vi.mock("../lib/programs/utorrent/client", mocked("UtClient"));
 vi.mock("../lib/programs/hadouken/client", mocked("HkClient"));
 vi.mock("../lib/programs/downloadstation/client", mocked("DsClient"));
@@ -830,53 +829,6 @@ class TblClient {
   close(): void {}
 }
 
-/** Flood, before Deluge — the backend whose gateway leaves the most to tell apart. */
-class FloodClient {
-  version(): Promise<string | null> {
-    return resolve("4.20.1");
-  }
-
-  send(method: string, path: string, json?: { hashes?: string[]; start?: boolean }): Promise<unknown> {
-    const words: Partial<Record<Situation, string[]>> = {
-      loading: ["downloading", "warning"],
-      queued: ["downloading", "queued"],
-      stopped: ["stopped"],
-      finished: ["stopped", "complete"],
-      failed: ["error"],
-    };
-    if (path === "/client/settings") {
-      const limits = { throttleGlobalDownSpeed: -1, throttleGlobalUpSpeed: -1 };
-      return resolve({ ...limits, networkMaxOpenFiles: -1, piecesMemoryMax: -1 });
-    }
-    if (method === "GET") {
-      const torrent = (f: Facts): Record<string, unknown> => ({
-        hash: f.key,
-        name: f.key,
-        status: say("flood", f, words),
-        percentComplete: (100 * f.done) / f.size,
-        sizeBytes: f.size,
-        bytesDone: f.done,
-        downRate: f.down,
-        message: f.s === "failed" ? "Disk full" : "OK",
-        tags: [],
-      });
-      return resolve({ torrents: Object.fromEntries(facts().map(f => [f.key, torrent(f)])) });
-    }
-    if (path === "/torrents/stop") {
-      world.stop(...(json?.hashes ?? []));
-    } else if (path === "/torrents/start") {
-      world.start(...(json?.hashes ?? []));
-    } else if (path === "/torrents/delete") {
-      world.remove(...(json?.hashes ?? []));
-    } else if (path === "/torrents/add-urls") {
-      return resolve([world.add(json?.start === false)]);
-    }
-    return resolve({});
-  }
-
-  close(): void {}
-}
-
 /**
  * @param f a download
  * @param bits its status bits
@@ -1123,7 +1075,6 @@ for (const [name, client] of [
   ["RqClient", RqClient],
   ["RtClient", RtClient],
   ["TblClient", TblClient],
-  ["FloodClient", FloodClient],
   ["UtClient", UtClient],
   ["HkClient", HkClient],
   ["DsClient", DsClient],

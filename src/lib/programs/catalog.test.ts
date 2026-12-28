@@ -1,7 +1,16 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { baseUrl, CATALOG, catalogEntry, effectiveEndpoint, needsOf, programInfo } from "./catalog";
+import {
+  baseUrl,
+  CATALOG,
+  catalogEntry,
+  effectiveEndpoint,
+  needsOf,
+  programInfo,
+  RETIRED,
+  retiredProgram,
+} from "./catalog";
 import { PROGRAMS } from "./registry";
 
 type Endpoint = { host: string; port: number; https: boolean; path: string };
@@ -37,6 +46,21 @@ describe("catalog", () => {
     const names = [...Object.keys(excluded), ...servarr, "Jackett", "Overseerr", "Jellyseerr"];
     const listed = CATALOG.map(p => `${p.type} ${p.label}`.toLowerCase());
     expect(names.filter(name => listed.some(p => p.includes(name.toLowerCase())))).toEqual([]);
+  });
+
+  it("offers no retired program and names one in the catalog for its place", () => {
+    const labels = CATALOG.map(p => p.label);
+    for (const [type, { label, behind }] of Object.entries(RETIRED)) {
+      expect(programInfo(type), type).toBeUndefined();
+      expect(labels).not.toContain(label);
+      expect(
+        behind.split(", ").filter(name => !labels.includes(name)),
+        type,
+      ).toEqual([]);
+    }
+    expect(retiredProgram("flood")?.label).toBe("Flood");
+    expect(retiredProgram("qbittorrent")).toBeUndefined();
+    expect(retiredProgram("constructor")).toBeUndefined();
   });
 
   it("offers the single pause at every program but pyLoad, whose API pauses no single download", () => {

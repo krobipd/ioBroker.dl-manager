@@ -63,8 +63,8 @@ const pr = (d: Spec<ProgramSnapshot>): DatapointDef<ProgramSnapshot> => ({ read:
 const ir = (d: Spec<DownloadItem>): DatapointDef<DownloadItem> => ({ read: true, write: false, ...d });
 
 /**
- * @param bps a limit of the snapshot — undefined when the part of the answer that carries it failed alone (Flood's
- *   settings, pyLoad's limit)
+ * @param bps a limit of the snapshot — undefined when the part of the answer that carries it failed alone (pyLoad's
+ *   limit)
  * @returns MB/s; undefined for a limit the poll could not read, so the last value stays (fleet suite D6: a 500 empties
  *   nothing)
  */

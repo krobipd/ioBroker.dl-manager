@@ -236,6 +236,24 @@ describe("cards", () => {
     expect(off.status.warning).toBeUndefined();
   });
 
+  it("shows a retired program with what takes its place, and offers only to delete it", async () => {
+    const flood = { id: "flood-nas", type: "flood", name: "Flood NAS", host: "h3", port: 3000 };
+    const { dm, host } = make([{ ...flood, enabled: true }, { ...flood, id: "flood-off", enabled: false }, qbRow]);
+    const out = await cards(dm);
+    const warning = { key: "dmRetired", args: ["Flood", "rTorrent, qBittorrent, Transmission, Deluge"] };
+    expect(out.slice(0, 2).map(c => [c.id, c.name, c.identifier, c.manufacturer, c.enabled, c.status])).toEqual([
+      ["flood-nas", "Flood NAS", "http://h3:3000", "Flood", false, { warning }],
+      ["flood-off", "Flood NAS", "http://h3:3000", "Flood", false, { warning }],
+    ]);
+    // no device stands behind it: nothing that reads a datapoint, no switch, no test, no dialog
+    expect(out.slice(0, 2).map(c => [c.indicators, c.hasDetails, c.actions.map(a => a.id)])).toEqual([
+      [undefined, undefined, ["delete"]],
+      [undefined, undefined, ["delete"]],
+    ]);
+    expect(await action(out[0], "delete").handler("flood-nas", context())).toEqual({ delete: "flood-nas" });
+    expect(host.rows().map(r => r.id)).toEqual(["flood-off", "qbittorrent-nas"]);
+  });
+
   it("does not switch on a second row of a program that runs, and says which row has it (B13)", async () => {
     const twin = { ...qbRow, id: "qbittorrent-nas-2", name: "NAS again", enabled: false };
     const { dm, host } = make([qbRow, twin]);

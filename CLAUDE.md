@@ -145,9 +145,9 @@ abgenommen hat, steht nur im versiegelten Block darunter. Code und Recherche ver
 31. **Jeder Aufruf an eine Gegenstelle, auch aria2s WebSocket-Handshake, wartet auf seinen Platz in den Fenstern aus `api-limits.json`** — wie lange ein Aufruf den Platz hält, steht in `call-budget.ts`; die Plätze überdauern einen Neustart.
 32. **Ein µTorrent ohne `getversion` wird auch nach einem Fehlschlag nicht wieder danach gefragt** (nicht wieder: zurücksetzen — der Build fragte dann bei jeder Abfrage).
 33. **Während der Prüfung stehen die geprüften Bytes in `downloaded` und `progress`, bei rqbit und Tribler wie bei qBittorrent.**
-34. **Ein Flood-401 direkt nach einer frischen Anmeldung ist eine abgelehnte Anmeldung** (nicht wieder: Protokollfehler — K5 sagt nicht, was eine ist, und keine Aufzeichnung zeigt dieses 401).
+34. **Ein Programmtyp, der nur weiterreicht, steht in `RETIRED` (`catalog.ts`): kein Gerät, kein Lauf, eine Warnzeile je Start, auf der Karte nur Löschen** (Flood; nicht wieder: zurück in den Katalog — es lädt nicht selbst, D-14).
 35. **`speedLimit` und `uploadLimit` tragen kein `states`-Label für 0** (nicht wieder: die 0 liegt im Wertebereich, und admin machte aus dem Zahlenfeld eine Auswahl nur der Zustandswerte).
-36. **Ein ladender Download ohne Tempo-Feld zählt mit 0 B/s** (Flood, Download Station; keine Aufzeichnung hat einen ohne).
+36. **Ein ladender Download ohne Tempo-Feld zählt mit 0 B/s** (Download Station; keine Aufzeichnung hat einen ohne).
 37. **Die Ratio während der Prüfung ist die Zahl des Programms, sobald etwas geladen ist** (rTorrent, Tribler; jede Aufzeichnung hat dabei nichts hochgeladen).
 38. **Download Stations `resumeAll` wertet die Codes je Id nicht aus** — ein abgelehnter Task bleibt pausiert, wie ein übersprungener bei aria2 (8db57dc).
 39. **Was ein Download zeigt, entscheidet `core/shown.ts` einmal für alle Programme (D-13, krobi 2026-12-23 11:32/11:44)** — Tempo nur, wo etwas fließen kann; Restzeit nur bei `downloading`; Fertig-Zeit nur, wenn er fertig ist; `error` nur bei `failed`, ohne Text des Programms `Unknown`; Ratio `null`, solange nichts geladen ist (Flottenregel „Sonderwert gegen null“), ∞ bleibt −1. Ein `map.ts` liefert die Zahlen des Programms und baut keine eigene Regel daneben.

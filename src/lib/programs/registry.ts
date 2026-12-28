@@ -3,7 +3,6 @@ import { CATALOG, needsOf, type ProgramType } from "./catalog";
 import { AriaDriver } from "./aria2/driver";
 import { DlDriver } from "./deluge/driver";
 import { DsDriver } from "./downloadstation/driver";
-import { FloodDriver } from "./flood/driver";
 import { FbxDriver } from "./freebox/driver";
 import { JdDriver } from "./jdownloader/driver";
 import { NzbDriver } from "./nzbget/driver";
@@ -32,7 +31,6 @@ const DRIVERS: Readonly<Record<ProgramType, (cfg: ProgramConfig, deps: DriverDep
   rqbit: (cfg, deps) => new RqDriver(cfg, deps),
   rtorrent: (cfg, deps) => new RtDriver(cfg, deps),
   tribler: (cfg, deps) => new TblDriver(cfg, deps),
-  flood: (cfg, deps) => new FloodDriver(cfg, deps),
   vuze: (cfg, deps) => new TrDriver(cfg, deps),
   utorrent: (cfg, deps) => new UtDriver(cfg, deps),
   hadouken: (cfg, deps) => new HkDriver(cfg, deps),

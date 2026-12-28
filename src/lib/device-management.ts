@@ -163,6 +163,30 @@ export class DlDeviceManagement extends DeviceManagement<AdapterInstance> {
    */
   private async card(row: ProgramRow): Promise<DeviceInfo<string>> {
     const id = row.id;
+    const remove: DeviceInfo<string>["actions"] = [
+      {
+        id: "delete",
+        icon: "delete",
+        description: tName("dmDelete"),
+        confirmation: tName("dmDeleteConfirm", row.cfg.name || id),
+        handler: (cardId, ctx) =>
+          this.guard<{ delete: string } | { refresh: "devices" }>(ctx, () => this.deleteProgram(cardId), {
+            refresh: "devices",
+          }),
+      },
+    ];
+    if (row.retired) {
+      // no device stands behind it: the card says what takes its place and can only be deleted (core decision D-14)
+      return {
+        id,
+        name: row.cfg.name || id,
+        manufacturer: row.retired.label,
+        identifier: addressOf(row.cfg),
+        enabled: false,
+        status: { warning: tName("dmRetired", row.retired.label, row.retired.behind) },
+        actions: remove,
+      };
+    }
     const ns = this.adapter.namespace;
     const state = (dp: string): { stateId: string } => ({ stateId: `${ns}.${id}.${dp}` });
     const [pausable, hasFreeSpace, error] = await Promise.all([
@@ -260,16 +284,7 @@ export class DlDeviceManagement extends DeviceManagement<AdapterInstance> {
           handler: (cardId, ctx) =>
             this.guard(ctx, () => this.editProgram(cardId, ctx), { refresh: "devices" as const }),
         },
-        {
-          id: "delete",
-          icon: "delete",
-          description: tName("dmDelete"),
-          confirmation: tName("dmDeleteConfirm", row.cfg.name || id),
-          handler: (cardId, ctx) =>
-            this.guard<{ delete: string } | { refresh: "devices" }>(ctx, () => this.deleteProgram(cardId), {
-              refresh: "devices",
-            }),
-        },
+        ...remove,
       ],
     };
   }

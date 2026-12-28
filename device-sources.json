@@ -14,6 +14,7 @@
   ],
   "excluded": {
     "Blackhole": "Sonarr and Radarr only write a .torrent, magnet or .nzb file into a folder and scan a watch folder themselves, so no program with an address stands behind it — Sonarr/Sonarr@c018578e4b79 src/NzbDrone.Core/Download/Clients/Blackhole/TorrentBlackhole.cs:74",
+    "Flood": "Flood is a web interface that shows and controls the torrent client behind it (rTorrent, qBittorrent, Transmission or Deluge), so the download runs in that client, which the catalogue carries as a program of its own — jesec/flood@687f19d581b5 README.md:9",
     "Pneumatic": "Pneumatic is a Kodi add-on that hands every NZB to SABnzbd, so the download runs in SABnzbd, which the catalogue carries as a program of its own — TsUPeR/xbmc-pneumatic@a5d81b84b236 README.md:4"
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "iobroker.dl-manager",
   "version": "0.5.0",
-  "description": "ioBroker adapter for download managers: JDownloader, qBittorrent, Transmission, Deluge, rTorrent, rqbit, Flood, Tribler, Vuze, µTorrent, Hadouken, SABnzbd, NZBGet, NZBVortex, aria2, pyLoad, Synology Download Station and Freebox",
+  "description": "ioBroker adapter for download managers: JDownloader, qBittorrent, Transmission, Deluge, rTorrent, rqbit, Tribler, Vuze, µTorrent, Hadouken, SABnzbd, NZBGet, NZBVortex, aria2, pyLoad, Synology Download Station and Freebox",
   "author": {
     "name": "krobi",
     "email": "krobi@power-dreams.com"
@@ -27,7 +27,6 @@
     "pyload",
     "rtorrent",
     "rqbit",
-    "flood",
     "tribler",
     "vuze",
     "utorrent",

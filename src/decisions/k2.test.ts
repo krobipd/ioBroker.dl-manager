@@ -9,7 +9,6 @@ import { type ProgramType } from "../lib/programs/catalog";
 import * as aria2 from "../lib/programs/aria2/map";
 import * as deluge from "../lib/programs/deluge/map";
 import * as downloadstation from "../lib/programs/downloadstation/map";
-import * as flood from "../lib/programs/flood/map";
 import * as freebox from "../lib/programs/freebox/map";
 import * as hadouken from "../lib/programs/hadouken/map";
 import * as jdownloader from "../lib/programs/jdownloader/map";
@@ -225,20 +224,6 @@ vi.mock("../lib/programs/tribler/client", () => ({
     close(): void {}
   },
 }));
-vi.mock("../lib/programs/flood/client", () => ({
-  FloodClient: class {
-    version(): Promise<string | null> {
-      return Promise.resolve("4.20.1");
-    }
-    send(_method: string, path: string): Promise<unknown> {
-      const torrents = Object.fromEntries(program.rows.map(r => [r.hash, r]));
-      const limits = { throttleGlobalDownSpeed: -1, throttleGlobalUpSpeed: -1 };
-      const settings = { ...limits, networkMaxOpenFiles: -1, piecesMemoryMax: -1 };
-      return Promise.resolve(path === "/client/settings" ? settings : { torrents });
-    }
-    close(): void {}
-  },
-}));
 /** The columns µTorrent and Hadouken list a torrent with: hash, status bits, name, size, progress, …, download rate. */
 const columns = vi.hoisted(() => (r: Record<string, unknown>) => [
   r.hash,
@@ -339,7 +324,6 @@ const NAMED: Readonly<Record<ProgramType, (n: number) => Row>> = {
   rqbit: n => ({ info_hash: String(n), name: String(n) }),
   rtorrent: n => ({ hash: String(n), name: String(n) }),
   tribler: n => ({ infohash: String(n), name: String(n) }),
-  flood: n => ({ hash: String(n), name: String(n), tags: [] }),
   vuze: n => ({ hash_string: String(n), name: String(n) }),
   utorrent: n => ({ hash: String(n), name: String(n) }),
   hadouken: n => ({ hash: String(n), name: String(n) }),
@@ -693,26 +677,6 @@ const RAW: Readonly<Record<ProgramType, Readonly<Record<Situation, Row | null>>>
     "it is finished": null,
     "it failed": { status: "STOPPED_ON_ERROR" },
   },
-  flood: {
-    "loads, bytes come in": { status: ["downloading"], sizeBytes: 100, bytesDone: 25, downRate: 10 },
-    "loads, nothing comes in": { status: ["downloading", "inactive"], sizeBytes: 100, bytesDone: 25, downRate: 0 },
-    "its files are checked": { status: ["checking"] },
-    "waits for its turn": null,
-    "the user stopped it": { status: ["stopped"], sizeBytes: 100, bytesDone: 25 },
-    "the program's own pause holds it": null,
-    "it was loading when the program's own pause came": null,
-    "it is unpacked or repaired": null,
-    "its files are moved": null,
-    "it is given to others": { status: ["seeding", "complete"], sizeBytes: 100, bytesDone: 100, percentComplete: 100 },
-    "it is stopped and everything is loaded": {
-      status: ["stopped", "complete"],
-      sizeBytes: 100,
-      bytesDone: 100,
-      percentComplete: 100,
-    },
-    "it is finished": null,
-    "it failed": { status: ["error"], message: "Disk full" },
-  },
   vuze: TR_ROWS,
   utorrent: {
     "loads, bytes come in": { bits: 129, down: 10 },
@@ -827,7 +791,6 @@ const RAWS = {
     "extracting",
     "error",
   ],
-  flood: ["checking", "moving", "error", "stopped", "stopped:done", "seeding", "downloading", "downloading:inactive"],
   freebox: [
     "stopped",
     "stopping",
@@ -1080,7 +1043,6 @@ const PROGRAMS: Record<ProgramType, { raws: readonly (string | number)[]; map: M
   rqbit: { raws: RAWS.rqbit, map: rqbit.mapRqStatus },
   rtorrent: { raws: RAWS.rtorrent, map: rtorrent.mapRtStatus },
   tribler: { raws: RAWS.tribler, map: tribler.mapTblStatus },
-  flood: { raws: RAWS.flood, map: flood.mapFloodStatus },
   vuze: { raws: RAWS.transmission, map: transmission.mapTrStatus },
   utorrent: { raws: RAWS.utorrent, map: utorrent.mapUtStatus },
   hadouken: { raws: RAWS.hadouken, map: hadouken.mapHkStatus },

@@ -34,7 +34,6 @@ vi.mock("./pyload/client", original => from(original, "PyClient"));
 vi.mock("./rqbit/client", original => from(original, "RqClient"));
 vi.mock("./rtorrent/client", original => from(original, "RtClient"));
 vi.mock("./tribler/client", original => from(original, "TblClient"));
-vi.mock("./flood/client", original => from(original, "FloodClient"));
 vi.mock("./utorrent/client", original => from(original, "UtClient"));
 vi.mock("./hadouken/client", original => from(original, "HkClient"));
 vi.mock("./downloadstation/client", original => from(original, "DsClient"));
@@ -55,7 +54,6 @@ const CANNOT: Readonly<Record<ProgramType, readonly Situation[]>> = {
   rqbit: ["metadata", "queued", "postprocessing"],
   rtorrent: ["queued", "postprocessing"],
   tribler: [],
-  flood: [],
   vuze: ["postprocessing"],
   utorrent: ["postprocessing"],
   hadouken: ["postprocessing"],

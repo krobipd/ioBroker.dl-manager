@@ -63,7 +63,6 @@ vi.mock("../lib/programs/pyload/client", mocked("PyClient"));
 vi.mock("../lib/programs/rqbit/client", mocked("RqClient"));
 vi.mock("../lib/programs/rtorrent/client", mocked("RtClient"));
 vi.mock("../lib/programs/tribler/client", mocked("TblClient"));
-vi.mock("../lib/programs/flood/client", mocked("FloodClient"));
 vi.mock("../lib/programs/utorrent/client", mocked("UtClient"));
 vi.mock("../lib/programs/hadouken/client", mocked("HkClient"));
 vi.mock("../lib/programs/downloadstation/client", mocked("DsClient"));
@@ -297,24 +296,6 @@ class TblClient extends Client {
   }
 }
 
-/** Flood. */
-class FloodClient extends Client {
-  version(): Promise<string | null> {
-    return answer("4.20.1");
-  }
-
-  send(_method: string, path: string): Promise<unknown> {
-    const limits = { throttleGlobalDownSpeed: -1, throttleGlobalUpSpeed: -1 };
-    const bytes = { percentComplete: (100 * loaded) / SIZE, sizeBytes: SIZE, bytesDone: loaded, downRate: RATE };
-    const torrent = { hash: "1", name: "1", status: ["downloading"], message: "OK", tags: [], ...bytes };
-    return answer(
-      path === "/client/settings"
-        ? { ...limits, networkMaxOpenFiles: -1, piecesMemoryMax: -1 }
-        : { torrents: { 1: torrent } },
-    );
-  }
-}
-
 /** @returns the row µTorrent and Hadouken list the download with */
 function webUiRow(): unknown[] {
   const row: unknown[] = Array.from({ length: 30 }, () => 0);
@@ -388,7 +369,7 @@ class FbxClient extends Client {
 
 for (const [name, client] of Object.entries({
   ...{ JdTransport, QbClient, TrClient, DlClient, SabClient, NzbClient, AriaClient, PyClient, RqClient },
-  ...{ RtClient, TblClient, FloodClient, UtClient, HkClient, DsClient, NvClient, FbxClient },
+  ...{ RtClient, TblClient, UtClient, HkClient, DsClient, NvClient, FbxClient },
 })) {
   clients.set(name, client);
 }

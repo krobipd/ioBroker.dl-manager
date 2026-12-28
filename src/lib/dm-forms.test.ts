@@ -313,7 +313,7 @@ describe("programForm — only the fields of the program", () => {
     expect(fields("vuze")).toEqual(fields("transmission"));
     expect(fields("tribler")).toEqual(fields("sabnzbd"));
     expect(fields("nzbvortex")).toEqual(fields("sabnzbd"));
-    for (const type of ["rqbit", "flood", "utorrent", "hadouken"] as const) {
+    for (const type of ["rqbit", "utorrent", "hadouken"] as const) {
       expect(fields(type), type).toEqual(fields("nzbget"));
     }
     // rTorrent deletes no files either

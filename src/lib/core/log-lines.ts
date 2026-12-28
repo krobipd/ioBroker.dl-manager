@@ -12,7 +12,7 @@ export function startLine(rows: readonly ProgramRow[]): string {
     return "no program configured — add one on the settings page of the instance";
   }
   const on = rows.filter(r => r.enabled).map(r => r.id);
-  const off = rows.filter(r => !r.enabled).map(r => r.id);
+  const off = rows.filter(r => !r.enabled && !r.retired).map(r => r.id);
   const tail = off.length ? ` — switched off: ${off.join(", ")}` : "";
   return `${on.length} program(s) asked${on.length ? `: ${on.join(", ")}` : ""}${tail}`;
 }

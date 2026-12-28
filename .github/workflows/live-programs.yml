@@ -83,26 +83,6 @@ jobs:
           # 8.4.3 is released, but its image was never published (run 51322756866: "v8.4.3: not found")
           - program: tribler
             tag: v8.4.2
-          # 4.11.0 (the last express release) does not speak rTorrent 0.16: settings 500 "method not found: false=",
-          # add 500 "method not found: load.start_throw" (run 43677990506) — recorded in front of Transmission
-          - program: flood
-            tag: 4.11.0-transmission
-          - program: flood
-            tag: 4.16.4-rtorrent
-          - program: flood
-            tag: 4.16.4-qbittorrent
-          - program: flood
-            tag: 4.16.4-transmission
-          - program: flood
-            tag: 4.16.4-deluge
-          - program: flood
-            tag: 4.20.1-rtorrent
-          - program: flood
-            tag: 4.20.1-qbittorrent
-          - program: flood
-            tag: 4.20.1-transmission
-          - program: flood
-            tag: 4.20.1-deluge
           # Vuze 5.7.6.0 (the last release) with its Web Remote plugin, fetched and checked by the module
           - program: vuze
             tag: 5.7.6.0-xmwebui-0.6.5

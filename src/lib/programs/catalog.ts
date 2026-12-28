@@ -14,7 +14,7 @@ export type Family = "jdownloader" | "torrent" | "usenet" | "aria2" | "pyload" |
  * - `password` — a password only (Deluge's web interface), required
  * - `apiKey` — an API key, required (SABnzbd, Tribler)
  * - `secret` — an optional RPC secret in the API key field (aria2)
- * - `user` — user and password, both optional (NZBGet, rqbit, rTorrent, Flood, µTorrent, Hadouken)
+ * - `user` — user and password, both optional (NZBGet, rqbit, rTorrent, µTorrent, Hadouken)
  * - `requiredUser` — user and password, the user required (Download Station: a DSM account — an empty login would only
  *   count toward DSM's block of the address)
  * - `optionalUser` — user and password behind a switch (Transmission, Vuze)
@@ -49,7 +49,6 @@ export type ProgramType =
   | "rqbit"
   | "rtorrent"
   | "tribler"
-  | "flood"
   | "vuze"
   | "utorrent"
   | "hadouken"
@@ -143,7 +142,6 @@ export const CATALOG: readonly ProgramInfo[] = [
     deletesFiles: false,
   },
   { type: "tribler", label: "Tribler", family: "torrent", port: 20100, path: "", login: "apiKey", deletesFiles: true },
-  { type: "flood", label: "Flood", family: "torrent", port: 3000, path: "", login: "user", deletesFiles: true },
   // the Web Remote plugin (xmwebui) speaks Transmission's RPC under Transmission's path (Sonarr `Vuze : TransmissionBase`)
   {
     type: "vuze",
@@ -216,6 +214,28 @@ export const CATALOG: readonly ProgramInfo[] = [
  */
 export function programInfo(type: string): ProgramInfo | undefined {
   return CATALOG.find(p => p.type === type);
+}
+
+/** A program an earlier version offered although it loads nothing itself (core decision D-14). */
+export interface RetiredProgram {
+  /** Product name, the same in every language. */
+  readonly label: string;
+  /** The programs of the catalog that load behind it — one of them takes its place. */
+  readonly behind: string;
+}
+
+/** The retired program types: a card of one gets no device and says what takes its place. */
+export const RETIRED: Readonly<Record<string, RetiredProgram>> = {
+  // the torrent clients Flood 4.17.0 connects to (jesec/flood@687f19d581b5 README.md:9–18)
+  flood: { label: "Flood", behind: "rTorrent, qBittorrent, Transmission, Deluge" },
+};
+
+/**
+ * @param type program type of a stored row
+ * @returns what stands for a retired program, undefined for every other type
+ */
+export function retiredProgram(type: string): RetiredProgram | undefined {
+  return Object.hasOwn(RETIRED, type) ? RETIRED[type] : undefined;
 }
 
 /**

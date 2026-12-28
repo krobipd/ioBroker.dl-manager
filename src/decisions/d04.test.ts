@@ -251,14 +251,6 @@ vi.mock("../lib/programs/tribler/client", () => ({
     }
   },
 }));
-vi.mock("../lib/programs/flood/client", () => ({
-  FloodClient: class {
-    send(method: string, path: string, json?: unknown): Promise<unknown> {
-      sent.push({ program: "flood", method: `${method} ${path}`, params: json });
-      return Promise.resolve({});
-    }
-  },
-}));
 vi.mock("../lib/programs/utorrent/client", () => ({
   UtClient: class {
     call(query: string): Promise<Record<string, unknown>> {
@@ -575,10 +567,6 @@ function removalOf(key: string): Record<Exclude<ProgramType, Shelving>, Row> {
     tribler: anyState(
       ask(`DELETE /api/downloads/${key}`, { remove_data: false }),
       ask(`DELETE /api/downloads/${key}`, { remove_data: true }),
-    ),
-    flood: anyState(
-      ask("POST /torrents/delete", { hashes: [key], deleteData: false }),
-      ask("POST /torrents/delete", { hashes: [key], deleteData: true }),
     ),
     vuze: anyState(
       ask("torrent_remove", { ids: [key], delete_local_data: false }),

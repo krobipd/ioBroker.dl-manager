@@ -11,7 +11,7 @@
 
 Monitors and controls your download programs from ioBroker, all in one instance:
 
-- **Torrent:** [qBittorrent](https://www.qbittorrent.org/), [Transmission](https://transmissionbt.com/), [Deluge](https://deluge-torrent.org/), [rTorrent](https://github.com/rakshasa/rtorrent), [rqbit](https://github.com/ikatson/rqbit), [Flood](https://flood.js.org/), [Tribler](https://tribler.org/), [Vuze](https://www.vuze.com/), [µTorrent](https://www.utorrent.com/), [Hadouken](https://github.com/hadouken/hadouken)
+- **Torrent:** [qBittorrent](https://www.qbittorrent.org/), [Transmission](https://transmissionbt.com/), [Deluge](https://deluge-torrent.org/), [rTorrent](https://github.com/rakshasa/rtorrent), [rqbit](https://github.com/ikatson/rqbit), [Tribler](https://tribler.org/), [Vuze](https://www.vuze.com/), [µTorrent](https://www.utorrent.com/), [Hadouken](https://github.com/hadouken/hadouken)
 - **Usenet:** [SABnzbd](https://sabnzbd.org/), [NZBGet](https://nzbget.com/), [NZBVortex](https://www.nzbvortex.com/)
 - **More:** [JDownloader 2](https://jdownloader.org/), [pyLoad](https://pyload.net/), [aria2](https://aria2.github.io/), [Synology Download Station](https://www.synology.com/dsm/packages/DownloadStation), the downloads of a [Freebox](https://www.free.fr/freebox/)
 
@@ -44,26 +44,25 @@ For details and how to disable it, see the [Sentry plugin documentation](https:/
 - **ioBroker Admin >= 8.3.27**
 - At least one of the supported download programs, reachable from the ioBroker host
 
-| Program          | Tested with                                                                                                   | Access                                                                 |
-| ---------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| JDownloader 2    | build 48637 (local API), My.JDownloader                                                                       | local API without password, or your My.JDownloader e-mail and password |
-| qBittorrent      | 4.6.7, 5.1.4, 5.2.3, 5.3.1                                                                                    | user and password, or API key (5.2 and later)                          |
-| Transmission     | 4.0.6, 4.1.3, 4.1.5                                                                                           | user and password (if set in Transmission)                             |
-| Deluge           | 2.1.1, 2.2.0                                                                                                  | web UI password                                                        |
-| SABnzbd          | 4.5.5, 5.1.3, 5.2.0                                                                                           | API key                                                                |
-| NZBGet           | 24.8, 26.3                                                                                                    | control user and password                                              |
-| aria2            | 1.37.0                                                                                                        | RPC secret                                                             |
-| pyLoad-ng        | 0.5.0b3.dev101, 0.5.0b3.dev102                                                                                | API key, or user and password                                          |
-| rqbit            | 8.1.1, 9.1.0                                                                                                  | user and password, if rqbit asks for one                               |
-| rTorrent         | 0.9.8, 0.16.25, 0.16.29                                                                                       | the login of the web server in front of it, if it asks for one         |
-| Tribler          | 8.0.7, 8.4.2                                                                                                  | API key                                                                |
-| Flood            | 4.11.0 in front of Transmission; 4.16.4 and 4.20.1 in front of rTorrent, qBittorrent, Transmission and Deluge | Flood's own user and password, if it asks for one                      |
-| Vuze             | 5.7.6.0 with Web Remote 0.6.5                                                                                 | user and password of Web Remote                                        |
-| µTorrent         | µTorrent Server 3.3 (build 30470)                                                                             | user and password of the Web UI                                        |
-| Hadouken         | 5.2.0                                                                                                         | user and password                                                      |
-| Download Station | answers published by others: DSM 7.2.2 with Download Station 4.1, DSM 6.2 with 3.8                            | DSM user and password                                                  |
-| NZBVortex        | answers published by others: its API documentation 1.7 and Sonarr logs                                        | API key                                                                |
-| Freebox          | answers published by others: Radarr logs and Free's API documentation                                         | confirmed once on the Freebox's display                                |
+| Program          | Tested with                                                                        | Access                                                                 |
+| ---------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| JDownloader 2    | build 48637 (local API), My.JDownloader                                            | local API without password, or your My.JDownloader e-mail and password |
+| qBittorrent      | 4.6.7, 5.1.4, 5.2.3, 5.3.1                                                         | user and password, or API key (5.2 and later)                          |
+| Transmission     | 4.0.6, 4.1.3, 4.1.5                                                                | user and password (if set in Transmission)                             |
+| Deluge           | 2.1.1, 2.2.0                                                                       | web UI password                                                        |
+| SABnzbd          | 4.5.5, 5.1.3, 5.2.0                                                                | API key                                                                |
+| NZBGet           | 24.8, 26.3                                                                         | control user and password                                              |
+| aria2            | 1.37.0                                                                             | RPC secret                                                             |
+| pyLoad-ng        | 0.5.0b3.dev101, 0.5.0b3.dev102                                                     | API key, or user and password                                          |
+| rqbit            | 8.1.1, 9.1.0                                                                       | user and password, if rqbit asks for one                               |
+| rTorrent         | 0.9.8, 0.16.25, 0.16.29                                                            | the login of the web server in front of it, if it asks for one         |
+| Tribler          | 8.0.7, 8.4.2                                                                       | API key                                                                |
+| Vuze             | 5.7.6.0 with Web Remote 0.6.5                                                      | user and password of Web Remote                                        |
+| µTorrent         | µTorrent Server 3.3 (build 30470)                                                  | user and password of the Web UI                                        |
+| Hadouken         | 5.2.0                                                                              | user and password                                                      |
+| Download Station | answers published by others: DSM 7.2.2 with Download Station 4.1, DSM 6.2 with 3.8 | DSM user and password                                                  |
+| NZBVortex        | answers published by others: its API documentation 1.7 and Sonarr logs             | API key                                                                |
+| Freebox          | answers published by others: Radarr logs and Free's API documentation              | confirmed once on the Freebox's display                                |
 
 Each version named on its own in this table was started in a container and put into each status it can reach; the
 adapter's tests run against those recorded answers. Download Station runs only on Synology hardware, NZBVortex only on
@@ -159,6 +158,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Changed: while a program is paused, a download added, resumed or started in it waits until the pause ends, in every program
 - Changed: the error of a download is filled only when it failed, with Unknown when the program names no reason; tracker messages of a running torrent no longer show
 - Changed: time left shows only while a download loads, the finish time only once it is finished, and the ratio stays empty while nothing is loaded, in every program
+- Changed: Flood is no longer supported because it loads nothing itself; its datapoints are removed — add the program behind it (rTorrent, qBittorrent, Transmission or Deluge) instead
 - Changed: the deletion options also cover a datapoint another adapter such as telegram uses, and the log names each datapoint they keep
 - Fixed: a program whose move to its new object ID is interrupted or refused keeps its datapoints and recordings; the next start completes the move
 - Fixed: a password or API key typed into a program's dialog no longer appears in the log
@@ -167,7 +167,6 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: a link added during a pause no longer keeps loading when the program was briefly unreachable
 - Fixed: an rqbit 9 torrent paused during its check no longer ends the pause and shows as paused
 - Fixed: with rqbit 8, adding a link whose files are already there during a pause no longer fails; it is paused after its check
-- Fixed: Flood shows the infinite ratio of Deluge and qBittorrent instead of none
 - Fixed: the log line of pause all names a program that refused apart from one that was not reachable
 - Fixed: a script testing a connection gets the error as its answer when the test itself fails
 - Fixed: pausing a download that already stands or resuming one that already runs is no longer an error with some programs

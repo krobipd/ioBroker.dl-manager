@@ -175,6 +175,12 @@ const row = (
   ...extra,
 });
 
+/**
+ * @param w the test world
+ * @returns its info lines
+ */
+const infos = (w: ReturnType<typeof world>): string[] => w.a.logs.filter(l => l.level === "info").map(l => l.msg);
+
 async function seedDevice(a: FakeAdapter, id: string, native: Record<string, unknown> = {}): Promise<void> {
   await a.setForeignObject(`${NS}.${id}`, {
     type: "device",
@@ -260,6 +266,44 @@ describe("ProgramManager — start", () => {
     expect(warned.some(m => m.startsWith("qbittorrent-a: host missing"))).toBe(true);
     expect(warned.some(m => m.startsWith("emule-b: unknown program type: emule"))).toBe(true);
     expect(w.a.val("info.programsTotal")).toBe(2);
+  });
+
+  it("removes the device of a retired program and says once what takes its place", async () => {
+    const w = world({ h1: { snapshot: snap(0) }, h4: { snapshot: snap(0) } });
+    await seedDevice(w.a, "flood-nas");
+    await seedDevice(w.a, "flood-old");
+    const rows = [
+      row("flood", "nas", "h2"),
+      row("flood", "old", "h3", { enabled: false }),
+      row("qbittorrent", "a", "h1"),
+    ];
+    const m = w.manager();
+    await m.start(rows);
+    await flush();
+    // a card change of another program says nothing about it again
+    await m.apply([...rows, row("sabnzbd", "b", "h4")]);
+    await flush();
+    expect([...w.a.objects.keys()].filter(id => id.startsWith(`${NS}.flood`))).toEqual([]);
+    expect(w.drivers.map(d => d.type)).toEqual(["qbittorrent", "sabnzbd"]);
+    expect(w.a.logs.filter(l => l.level === "warn").map(l => l.msg)).toEqual(
+      ["flood-nas", "flood-old"].map(
+        id =>
+          `${id}: Flood loads nothing itself and is no longer supported — add the program behind it (rTorrent, qBittorrent, Transmission, Deluge) and delete this card`,
+      ),
+    );
+    expect(infos(w)).toContain("1 program(s) asked: qbittorrent-a");
+    expect(w.a.val("info.programsTotal")).toBe(2);
+  });
+
+  it("deletes the card of a retired program without touching the others", async () => {
+    const w = world({ h1: { snapshot: snap(0) } });
+    const m = w.manager();
+    await m.start([row("flood", "nas", "h2"), row("qbittorrent", "a", "h1")]);
+    await flush();
+    await m.apply([row("qbittorrent", "a", "h1")]);
+    expect(infos(w)).toContain("flood-nas: deleted — removed 0 datapoint(s)");
+    expect(w.drivers).toHaveLength(1);
+    expect(w.a.val("qbittorrent-a.online")).toBe(true);
   });
 
   it("gives each program's device its pictogram as an inline data URI", async () => {
@@ -1366,8 +1410,6 @@ describe("ProgramManager — connection test and stop", () => {
 });
 
 describe("ProgramManager — log lines of the start and of card changes", () => {
-  const infos = (w: ReturnType<typeof world>): string[] => w.a.logs.filter(l => l.level === "info").map(l => l.msg);
-
   it("names at the start in one info line which programs are asked and which are switched off", async () => {
     const w = world({ h1: { snapshot: snap(0) } });
     await w.manager().start([row("qbittorrent", "a", "h1"), row("sabnzbd", "b", "h2", { enabled: false })]);

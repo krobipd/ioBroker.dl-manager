@@ -74,7 +74,6 @@ Jedes Programm hat jeden Datenpunkt dieser Tabelle außer diesen vier:
 | rqbit            |       ✓       |       ✓       |     –      |      –      |
 | rTorrent         |       ✓       |       ✓       |     –      |      –      |
 | Tribler          |       ✓       |       ✓       |     –      |      –      |
-| Flood            |       ✓       |       ✓       |     –      |      –      |
 | Vuze             |       ✓       |       ✓       |     –      |      ✓      |
 | µTorrent         |       ✓       |       ✓       |     –      |      –      |
 | Hadouken         |       ✓       |       ✓       |     –      |      –      |
@@ -131,7 +130,6 @@ Download so entfernen kann, wie der Schalter sagt (siehe README, _Einen Download
 | rqbit            |    ✓    |           ✓            |   ✓   |    –    |     –      |     –      |    ✓    |    ✓     |
 | rTorrent         |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     ✓      |    ✓    |    ✓     |
 | Tribler          |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     –      |    ✓    |    ✓     |
-| Flood            |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     ✓      |    ✓    |    ✓     |
 | Vuze             |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     –      |    ✓    |    ✓     |
 | µTorrent         |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     ✓      |    ✓    |    ✓     |
 | Hadouken         |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     ✓      |    ✓    |    ✓     |

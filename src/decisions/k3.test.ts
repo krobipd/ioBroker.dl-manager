@@ -225,20 +225,6 @@ vi.mock("../lib/programs/tribler/client", () => ({
     close(): void {}
   },
 }));
-vi.mock("../lib/programs/flood/client", () => ({
-  FloodClient: class {
-    version(): Promise<string | null> {
-      return Promise.resolve("4.20.1");
-    }
-    send(_method: string, path: string): Promise<unknown> {
-      const torrents = Object.fromEntries(program.rows.map(r => [r.hash, r]));
-      const limits = { throttleGlobalDownSpeed: -1, throttleGlobalUpSpeed: -1 };
-      const settings = { ...limits, networkMaxOpenFiles: -1, piecesMemoryMax: -1 };
-      return Promise.resolve(path === "/client/settings" ? settings : { torrents });
-    }
-    close(): void {}
-  },
-}));
 /** The columns µTorrent and Hadouken list a torrent with: hash, status bits, name, size, progress, …, download rate. */
 const columns = vi.hoisted(() => (r: Record<string, unknown>) => [
   r.hash,
@@ -339,7 +325,6 @@ const NAMED: Readonly<Record<ProgramType, (n: number) => Row>> = {
   rqbit: n => ({ info_hash: String(n), name: String(n) }),
   rtorrent: n => ({ hash: String(n), name: String(n) }),
   tribler: n => ({ infohash: String(n), name: String(n) }),
-  flood: n => ({ hash: String(n), name: String(n), tags: [] }),
   vuze: n => ({ hash_string: String(n), name: String(n) }),
   utorrent: n => ({ hash: String(n), name: String(n) }),
   hadouken: n => ({ hash: String(n), name: String(n) }),
@@ -508,7 +493,6 @@ const UNKNOWN: Readonly<Record<ProgramType, readonly { raw: Row; value: string }
   // it tells its state in flags of 0 and 1, so no answer of today carries an unknown one — see the case below
   rtorrent: [],
   tribler: [{ raw: { status: "BRANDNEW" }, value: "BRANDNEW" }],
-  flood: [{ raw: { status: ["brandnew"] }, value: "brandnew" }],
   vuze: [{ raw: { status: 77, metadata_percent_complete: 1 }, value: "77" }],
   utorrent: [{ raw: { bits: 256 }, value: "256" }],
   hadouken: [{ raw: { bits: 256 }, value: "256" }],

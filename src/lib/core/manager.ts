@@ -121,8 +121,9 @@ export class ProgramManager {
     }
     this.rows = parsePrograms(raw, this.deps.find);
     const existing = await readDevices(this.a);
-    const ids = new Set(this.rows.map(r => r.id));
-    // a device without a row is one of a deleted program — or the part of an open move that stands at its new id
+    // a retired program keeps no device: its row stands only until the user deletes the card (core decision D-14)
+    const ids = new Set(this.rows.filter(r => !r.retired).map(r => r.id));
+    // a device without a row is one of a deleted or retired program — or the part of an open move that stands at its new id
     const without = [...existing.keys()].filter(id => !ids.has(id));
     const open = new Set(without.filter(id => this.deps.held?.has(id)));
     await stampOffline(
@@ -131,7 +132,7 @@ export class ProgramManager {
     );
     for (const oldId of without) {
       if (!open.has(oldId)) {
-        this.a.log.debug(`${oldId} is no longer configured — removing its objects`);
+        this.a.log.debug(`${oldId} is no longer configured or supported — removing its objects`);
         await this.a.removeObject(`${this.a.namespace}.${oldId}`, { recursive: true });
       }
     }
@@ -139,6 +140,13 @@ export class ProgramManager {
       if (await this.startProgram(row)) {
         // a changed tree setting restarts the instance: what the first sync takes out of the tree is its effect
         this.firstSync.add(row.id);
+      }
+    }
+    for (const { id, retired } of this.rows) {
+      if (retired) {
+        this.a.log.warn(
+          `${id}: ${retired.label} loads nothing itself and is no longer supported — add the program behind it (${retired.behind}) and delete this card`,
+        );
       }
     }
     this.a.log.info(startLine(this.rows));

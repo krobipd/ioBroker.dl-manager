@@ -1,4 +1,4 @@
-import { baseUrl, programInfo } from "../programs/catalog";
+import { baseUrl, programInfo, retiredProgram, type RetiredProgram } from "../programs/catalog";
 import { SettingsError } from "../start-failure";
 import type { ProgramConfig, ProgramEntry, RequiredField } from "./model";
 import { programId, sanitize } from "./ids";
@@ -10,7 +10,7 @@ export interface ProgramRow {
   id: string;
   /** The id follows the id scheme — false for a My.JDownloader row whose instance id is not known yet. */
   scheme: boolean;
-  /** Switched on on its card. */
+  /** Switched on on its card — never for a retired program. */
   enabled: boolean;
   /** Cleaned values. */
   cfg: ProgramConfig;
@@ -18,6 +18,8 @@ export interface ProgramRow {
   problem: string;
   /** Its own choice to delete a download's files when removing it (core decision D-04) — the general switch overrules it. */
   deleteFiles: boolean;
+  /** Set for a program that loads nothing itself: it never runs and has no device (core decision D-14). */
+  retired?: RetiredProgram;
   /** The program's registry entry — present exactly when the row is enabled and can run. */
   entry?: ProgramEntry;
 }
@@ -102,7 +104,8 @@ export function parsePrograms(raw: unknown, find: (type: string) => ProgramEntry
       deviceId: str(o.deviceId),
     };
     const id = rowId(o);
-    const enabled = o.enabled !== false;
+    const retired = retiredProgram(cfg.type);
+    const enabled = o.enabled !== false && !retired;
     let problem = "";
     let entry: ProgramEntry | undefined;
     if (enabled) {
@@ -127,6 +130,7 @@ export function parsePrograms(raw: unknown, find: (type: string) => ProgramEntry
       cfg,
       problem,
       deleteFiles: o.deleteFiles === true,
+      ...(retired ? { retired } : {}),
       ...(entry && !problem ? { entry } : {}),
     });
   }

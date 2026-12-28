@@ -64,7 +64,6 @@ vi.mock("../lib/programs/pyload/client", mocked("PyClient"));
 vi.mock("../lib/programs/rqbit/client", mocked("RqClient"));
 vi.mock("../lib/programs/rtorrent/client", mocked("RtClient"));
 vi.mock("../lib/programs/tribler/client", mocked("TblClient"));
-vi.mock("../lib/programs/flood/client", mocked("FloodClient"));
 vi.mock("../lib/programs/utorrent/client", mocked("UtClient"));
 vi.mock("../lib/programs/hadouken/client", mocked("HkClient"));
 vi.mock("../lib/programs/downloadstation/client", mocked("DsClient"));
@@ -423,30 +422,6 @@ class TblClient extends Client {
   }
 }
 
-/** Flood, before Deluge — the backend whose gateway leaves the most to tell apart. */
-class FloodClient extends Client {
-  version(): Promise<string | null> {
-    return answer("4.20.1");
-  }
-
-  send(_method: string, path: string): Promise<unknown> {
-    if (path === "/client/settings") {
-      const limits = { throttleGlobalDownSpeed: -1, throttleGlobalUpSpeed: -1 };
-      return answer({ ...limits, networkMaxOpenFiles: -1, piecesMemoryMax: -1 });
-    }
-    const status = say({
-      loading: ["downloading", "warning"],
-      stopped: ["stopped"],
-      finished: ["stopped", "complete"],
-      failed: ["error"],
-    });
-    const bytes = { percentComplete: (100 * f.done) / SIZE, sizeBytes: SIZE, bytesDone: f.done, ratio: f.ratio };
-    const times = { downRate: RATE, upRate: UP, eta: f.eta, dateAdded: ADDED_S, dateFinished: FINISHED_S };
-    const message = ifFailed("Disk full", "Tracker gone");
-    return answer({ torrents: { 1: { hash: "1", name: "1", status, message, tags: [], ...bytes, ...times } } });
-  }
-}
-
 /**
  * @param bits the download's status bits
  * @returns the row µTorrent and Hadouken list it with
@@ -538,7 +513,7 @@ class FbxClient extends Client {
 
 for (const [name, client] of Object.entries({
   ...{ JdTransport, QbClient, TrClient, DlClient, SabClient, NzbClient, AriaClient, PyClient, RqClient },
-  ...{ RtClient, TblClient, FloodClient, UtClient, HkClient, DsClient, NvClient, FbxClient },
+  ...{ RtClient, TblClient, UtClient, HkClient, DsClient, NvClient, FbxClient },
 })) {
   clients.set(name, client);
 }

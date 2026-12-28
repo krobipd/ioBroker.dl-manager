@@ -203,7 +203,7 @@ describe("ProgramTree — device", () => {
       status: { ...s.status, speedLimitBps: down, uploadLimitBps: up },
     });
     await t.sync(limits(2_000_000, 1_000_000));
-    // a part of the answer that failed alone (Flood's settings, pyLoad's limit): the limits stay as they were
+    // a part of the answer that failed alone (pyLoad's limit): the limits stay as they were
     await t.sync(limits(undefined, undefined));
     expect([a.val("qbittorrent-nas.speedLimit"), a.val("qbittorrent-nas.uploadLimit")]).toEqual([2, 1]);
     await t.sync(limits(null, null));

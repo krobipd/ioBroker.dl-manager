@@ -231,39 +231,6 @@ vi.mock("../lib/programs/tribler/client", () => ({
     close(): void {}
   },
 }));
-vi.mock("../lib/programs/flood/client", () => ({
-  FloodClient: class {
-    version(): Promise<string | null> {
-      return Promise.resolve("4.8.0");
-    }
-    send(method: string, path: string, json?: { hashes?: string[]; start?: boolean }): Promise<unknown> {
-      if (path === "/torrents/add-urls") {
-        return Promise.resolve([world.add(json?.start === false)]);
-      }
-      if (path === "/client/settings") {
-        return Promise.resolve({
-          throttleGlobalDownSpeed: 0,
-          throttleGlobalUpSpeed: 0,
-          networkMaxOpenFiles: 0,
-          piecesMemoryMax: 0,
-        });
-      }
-      if (path === "/torrents" && method === "GET") {
-        const status = (h: string): string[] => [world.running.has(h) ? "downloading" : "stopped"];
-        return Promise.resolve({
-          torrents: Object.fromEntries(world.listed.map(h => [h, { hash: h, name: h, status: status(h) }])),
-        });
-      }
-      if (path === "/torrents/stop") {
-        world.halt(json?.hashes ?? []);
-      } else if (path === "/torrents/start") {
-        world.wake(json?.hashes ?? []);
-      }
-      return Promise.resolve({});
-    }
-    close(): void {}
-  },
-}));
 vi.mock("../lib/programs/utorrent/client", () => ({
   UtClient: class {
     paused = new Set<string>();

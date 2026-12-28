@@ -72,7 +72,6 @@ Every program has every datapoint of this table except these four:
 | rqbit            |       ✓       |       ✓       |     –      |      –      |
 | rTorrent         |       ✓       |       ✓       |     –      |      –      |
 | Tribler          |       ✓       |       ✓       |     –      |      –      |
-| Flood            |       ✓       |       ✓       |     –      |      –      |
 | Vuze             |       ✓       |       ✓       |     –      |      ✓      |
 | µTorrent         |       ✓       |       ✓       |     –      |      –      |
 | Hadouken         |       ✓       |       ✓       |     –      |      –      |
@@ -129,7 +128,6 @@ the download the way the switch says (see the README, _Removing a download_). Th
 | rqbit            |    ✓    |           ✓            |   ✓   |    –    |     –      |     –      |    ✓    |    ✓     |
 | rTorrent         |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     ✓      |    ✓    |    ✓     |
 | Tribler          |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     –      |    ✓    |    ✓     |
-| Flood            |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     ✓      |    ✓    |    ✓     |
 | Vuze             |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     –      |    ✓    |    ✓     |
 | µTorrent         |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     ✓      |    ✓    |    ✓     |
 | Hadouken         |    ✓    |           ✓            |   ✓   |    ✓    |     ✓      |     ✓      |    ✓    |    ✓     |
