@@ -53,7 +53,7 @@
     "src/lib/api-limits.json"
   ],
   "dependencies": {
-    "@iobroker/adapter-core": "^3.4.3",
+    "@iobroker/adapter-core": "^3.5.0",
     "@iobroker/dm-utils": "^3.2.1"
   },
   "devDependencies": {
