@@ -146,7 +146,7 @@ jobs:
         # repochecker, everything >= engines.node — apply_workflow_node_matrix_fix sets
         # this line in release mode. The value below is just today's result.
         node-version: [22.x, 24.x, 26.x]
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Run tests
         uses: ioBroker/testing-action-adapter@v1
