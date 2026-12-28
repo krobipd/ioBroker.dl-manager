@@ -27,7 +27,7 @@ export const statusTable = [
   [7, "downloading"],
   [8, "failed"],
   [9, "paused"],
-  [10, "queued"],
+  [10, "checking"],
   [11, "queued"],
   [12, "downloading"],
   [13, "postprocessing"],
@@ -74,9 +74,12 @@ export function packageStatus(
   if (has(12, 7)) {
     return { status: "downloading", error: "" };
   }
-  // 10 decrypting resolves the links before the download — it waits like 2 and 3 (`core/datatypes/enums.py`)
   if (has(13)) {
     return { status: "postprocessing", error: "" };
+  }
+  // decrypting finds out which links there are to load, as a torrent that fetches its metadata
+  if (has(10)) {
+    return { status: "checking", error: "" };
   }
   if (codes.length > 0 && codes.every(c => c === 0 || c === 4)) {
     return { status: "completed", error: "" };

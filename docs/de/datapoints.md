@@ -158,8 +158,8 @@ Der Wert von `status` ist für jedes Programm dieselbe Liste; der Objektbaum zei
 | `downloading`    | Lädt                | Lädt.                                                                                                                                            |
 | `waiting`        | Kommt nicht voran   | Soll laden, kommt aber nicht voran — Wartezeit oder Captcha beim Hoster, ein Torrent, der keine Daten bekommt, eine NZB, die sich noch verteilt. |
 | `paused`         | Angehalten          | Angehalten, von dir oder vom Programm, oder sein Programm ist pausiert.                                                                          |
-| `checking`       | Wird geprüft        | Das Programm prüft oder bereitet die Daten vor — Torrent-Prüfung, Metadaten, Speicher reservieren, Hash-Prüfung.                                 |
-| `postprocessing` | Wird nachbearbeitet | Geladen; das Programm repariert, entpackt oder verschiebt ihn.                                                                                   |
+| `checking`       | Wird geprüft        | Das Programm prüft oder bereitet die Daten vor — Torrent-Prüfung, Metadaten, NZB holen, Links auflösen, Speicher reservieren.                    |
+| `postprocessing` | Wird nachbearbeitet | Geladen; das Programm prüft, repariert, entschlüsselt, entpackt oder verschiebt ihn.                                                             |
 | `seeding`        | Wird weiterverteilt | Fertig und wird an andere weitergegeben (Torrents).                                                                                              |
 | `completed`      | Fertig              | Fertig.                                                                                                                                          |
 | `failed`         | Fehlgeschlagen      | Das Programm hat aufgegeben — der Grund steht in `error`.                                                                                        |

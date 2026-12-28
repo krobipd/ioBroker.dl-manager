@@ -212,8 +212,10 @@ describe("mapNzbStatus — every NZBGet queue status", () => {
       ["q:QUEUED", "queued"],
       ["q:PAUSED", "paused"],
       ["q:DOWNLOADING", "downloading"],
-      ["q:FETCHING", "downloading"],
+      ["q:FETCHING", "checking"],
       ["q:DOWNLOADING:globalPause", "paused"],
+      ["q:FETCHING:globalPause", "paused"],
+      ["q:UNPACKING:globalPause", "postprocessing"],
     ];
     expect(expected.map(([raw]) => [raw, mapNzbStatus(raw, () => undefined)])).toEqual(expected);
   });

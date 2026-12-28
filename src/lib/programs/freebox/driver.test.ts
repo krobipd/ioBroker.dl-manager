@@ -281,7 +281,7 @@ describe("Freebox driver", () => {
       ["503", "postprocessing", "", null],
       ["504", "postprocessing", "", null],
       ["505", "postprocessing", "", null],
-      ["506", "checking", "", null],
+      ["506", "downloading", "", null],
       ["507", "paused", "", null],
       ["508", "queued", "", null],
       ["509", "queued", "", null],

@@ -42,8 +42,8 @@ vi.mock("./freebox/client", original => from(original, "FbxClient"));
 
 /** The situations a program's own answer does not know — there is nothing to compare then. */
 const CANNOT: Readonly<Record<ProgramType, readonly Situation[]>> = {
-  jdownloader: ["metadata", "seeding"],
-  "jdownloader-cloud": ["metadata", "seeding"],
+  jdownloader: ["metadata", "checking", "seeding"],
+  "jdownloader-cloud": ["metadata", "checking", "seeding"],
   qbittorrent: [],
   transmission: ["postprocessing"],
   deluge: [],

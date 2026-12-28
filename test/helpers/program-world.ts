@@ -150,7 +150,6 @@ export class JdTransport {
     const words: Partial<Record<Situation, Record<string, unknown>>> = {
       loading: { running: true, advancedStatus: { PluginProgress: { id: "DOWNLOAD" } } },
       stalled: { running: true, advancedStatus: { PluginProgress: { id: "WAIT" } } },
-      checking: { running: true, advancedStatus: { PluginProgress: { id: "HASH" } } },
       queued: {},
       stopped: { enabled: false },
       finished: { finished: true, advancedStatus: { FinalLinkState: { id: "FINISHED" } } },

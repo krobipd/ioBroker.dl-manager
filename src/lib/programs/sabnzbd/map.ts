@@ -9,7 +9,7 @@ const GiB = 1024 * MiB;
 export const statusTable = [
   ["q:Downloading", "downloading"],
   ["q:Fetching", "downloading"],
-  ["q:Grabbing", "downloading"],
+  ["q:Grabbing", "checking"], // fetches the NZB, as a torrent its metadata
   ["q:Propagating", "waiting"],
   ["q:Checking", "checking"],
   ["q:Queued", "queued"],
@@ -105,7 +105,7 @@ export function toSnapshot(
     }
     const rawStatus = asText(s.status);
     let status = mapSabStatus(`q:${rawStatus}`, debug);
-    if (paused && !(s.priority === "Force" && status === "downloading")) {
+    if (paused && !(s.priority === "Force" && (status === "downloading" || rawStatus === "Grabbing"))) {
       // a status the adapter does not know stays queued (core decision K3)
       status = BY_RAW.has(`q:${rawStatus}`) ? heldStatus(status) : status;
     } else if (status === "downloading") {

@@ -63,7 +63,8 @@ const PLUGIN_TASKS = new Set([
   "MOVE_FILE",
   "WAIT_CAPTCHA_SLOT",
 ]);
-const POST_TASKS = new Set(["EXTRACTION", "FFMPEG", "FLV_FIXER", "CONVERT", "MOVE_FILE"]);
+/** What JDownloader does with a file that is loaded — its hash check (HTTPDownloader.java) and MEGA's decryption too. */
+const POST_TASKS = new Set(["EXTRACTION", "FFMPEG", "FLV_FIXER", "CONVERT", "MOVE_FILE", "HASH", "DECRYPTING"]);
 const WAIT_TASKS = new Set(["WAIT", "CAPTCHA", "USERIO", "WAIT_CAPTCHA_SLOT"]);
 /** The failed extractions — JDownloader itself writes `ERRROR` (ExtractionStatus.java). */
 const EXTRACT_FAILED: ReadonlySet<string> = new Set([
@@ -140,9 +141,6 @@ export function packageStatus(
   }
   if (task(WAIT_TASKS)) {
     return { status: "waiting", error: "" };
-  }
-  if (task(new Set(["HASH"]))) {
-    return { status: "checking", error: "" };
   }
   if (all(l => l.enabled !== true || l.skipped === true)) {
     return { status: "paused", error: "" };
@@ -221,7 +219,7 @@ export const statusTable = [
   ["PluginProgress:DOWNLOAD", "downloading"],
   ["PluginProgress:WAIT", "waiting"],
   ["PluginProgress:CAPTCHA", "waiting"],
-  ["PluginProgress:HASH", "checking"],
+  ["PluginProgress:HASH", "postprocessing"],
   ["PluginProgress:EXTRACTION", "postprocessing"],
   ["enabled:false", "paused"],
   ["skipped:true", "paused"],

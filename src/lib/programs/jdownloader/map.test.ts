@@ -112,7 +112,7 @@ describe("JDownloader status of a package", () => {
     for (const id of ["NA", "IDLE", "SUCCESSFUL"]) {
       expect([id, st(`ExtractionStatus:${id}`)]).toEqual([id, "completed"]);
     }
-    for (const id of ["FFMPEG_INSTALLATION", "PHANTOMJS_INSTALLATION", "DECRYPTING", "PLUGIN"]) {
+    for (const id of ["FFMPEG_INSTALLATION", "PHANTOMJS_INSTALLATION", "PLUGIN"]) {
       expect([id, st(`PluginProgress:${id}`)]).toEqual([id, "downloading"]);
     }
     // the captcha solver has no slot free (WaitForTrackerSlotPluginProcess.java)
@@ -232,7 +232,7 @@ describe("JDownloader package rules (written out, not taken from map.ts)", () =>
   const running = (task: string): JdLink => link({ enabled: true, running: true, ...adv("PluginProgress", task) });
 
   it("maps every post-processing and waiting task of a running link", () => {
-    for (const task of ["EXTRACTION", "FFMPEG", "FLV_FIXER", "CONVERT", "MOVE_FILE"]) {
+    for (const task of ["EXTRACTION", "FFMPEG", "FLV_FIXER", "CONVERT", "MOVE_FILE", "HASH", "DECRYPTING"]) {
       expect([task, st([running(task)])]).toEqual([task, "postprocessing"]);
     }
     for (const task of ["WAIT", "CAPTCHA", "USERIO"]) {

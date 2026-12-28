@@ -156,8 +156,8 @@ The value of `status` is the same list for every program; the object tree shows 
 | `downloading`    | Loads.                                                                                                                         |
 | `waiting`        | Should load but does not get ahead — a hoster wait time or captcha, a torrent that receives no data, an NZB still propagating. |
 | `paused`         | Paused, by you or by the program, or its program is paused.                                                                    |
-| `checking`       | The program checks or prepares the data — torrent recheck, metadata, disk allocation, hash check.                              |
-| `postprocessing` | Loaded; the program repairs, unpacks or moves it.                                                                              |
+| `checking`       | The program checks or prepares the data — torrent recheck, metadata, fetching an NZB, resolving links, disk allocation.        |
+| `postprocessing` | Loaded; the program verifies, repairs, decrypts, unpacks or moves it.                                                          |
 | `seeding`        | Complete and shared with others (torrents).                                                                                    |
 | `completed`      | Done.                                                                                                                          |
 | `failed`         | The program gave up — the reason is in `error`.                                                                                |

@@ -1,6 +1,6 @@
 import { idIn, recordsIn } from "../../core/answer";
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
-import { unknownStatus } from "../../core/status";
+import { heldStatus, unknownStatus } from "../../core/status";
 import { asRecord, asText, doneOf, epochMs, hiLo, num } from "../../core/units";
 
 const PP = [
@@ -52,7 +52,7 @@ export const statusTable = [
   ["q:QUEUED", "queued"],
   ["q:PAUSED", "paused"],
   ["q:DOWNLOADING", "downloading"],
-  ["q:FETCHING", "downloading"],
+  ["q:FETCHING", "checking"], // fetches the NZB, as a torrent its metadata
   ["q:DOWNLOADING:globalPause", "paused"],
   ...PP.map(s => [`q:${s}`, "postprocessing"] as const),
   ...DONE.map(s => [`h:${s}`, "completed"] as const),
@@ -79,10 +79,7 @@ export function mapNzbStatus(raw: string | number, debug: (msg: string) => void)
   if (known === undefined) {
     return unknownStatus("nzbget", raw, debug);
   }
-  if (held && (known === "queued" || known === "downloading")) {
-    return "paused";
-  }
-  return known;
+  return held ? heldStatus(known) : known;
 }
 
 /**

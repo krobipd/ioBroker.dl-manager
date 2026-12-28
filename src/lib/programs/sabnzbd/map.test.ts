@@ -159,6 +159,9 @@ describe("SABnzbd pause of the user and its own for post-processing (api.py buil
     const snap = toSnapshot(slots(["Queued"], ["Downloading", "Force"], ["Checking"]), [], () => undefined, true);
     expect(snap.status.paused).toBe(true);
     expect(snap.items.map(i => i.status)).toEqual(["paused", "downloading", "paused"]);
+    // a link SABnzbd still fetches: held as every job, fetched through the pause when it is forced
+    const links = toSnapshot(slots(["Grabbing"], ["Grabbing", "Force"]), [], () => undefined, true);
+    expect(links.items.map(i => i.status)).toEqual(["paused", "checking"]);
   });
 });
 
@@ -197,7 +200,7 @@ describe("mapSabStatus — every SABnzbd status", () => {
     const expected: [string, string][] = [
       ["q:Downloading", "downloading"],
       ["q:Fetching", "downloading"],
-      ["q:Grabbing", "downloading"],
+      ["q:Grabbing", "checking"],
       ["q:Propagating", "waiting"],
       ["q:Checking", "checking"],
       ["q:Queued", "queued"],

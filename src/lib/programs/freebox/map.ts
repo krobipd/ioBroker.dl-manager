@@ -60,7 +60,7 @@ export const statusTable = [
   ["stopped:done", "completed"],
   ["stopping", "paused"],
   ["queued", "queued"],
-  ["starting", "checking"],
+  ["starting", "downloading"],
   ["downloading", "downloading"],
   ["downloading:idle", "waiting"],
   ["downloading:metadata", "checking"],

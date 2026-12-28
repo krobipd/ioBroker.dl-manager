@@ -44,8 +44,9 @@ describe("pyLoad status of a package", () => {
       error: "boom",
     });
     expect(packageStatus([f(0), f(4)], () => undefined).status).toBe("completed");
-    // decrypting resolves the links before the download — the package waits, nothing is post-processed (review B17)
-    expect(packageStatus([f(0), f(10)], () => undefined).status).toBe("queued");
+    // decrypting finds out what there is to load, as a torrent that fetches its metadata — nothing is post-processed
+    expect(packageStatus([f(0), f(10)], () => undefined).status).toBe("checking");
+    expect(packageStatus([f(8), f(10)], () => undefined).status).toBe("checking");
     expect(packageStatus([f(10), f(13)], () => undefined).status).toBe("postprocessing");
     // a file that waits for its hoster goes on, whatever failed beside it; one pyLoad tries again later does not
     expect(packageStatus([f(8), f(5)], () => undefined).status).toBe("waiting");
