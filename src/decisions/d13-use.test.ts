@@ -1528,6 +1528,8 @@ async function done(c: Case, deed: Deed, settings: Settings): Promise<{ seen: Se
   return known.get(id);
 }
 
+// One case per program or deed where each starts the adapter many times: a case beyond its time limit runs on and
+// disturbs the next ones.
 describe("D-13 what the user does has the same result at every program", () => {
   it("pauses and resumes every program that offers it with the same result, also one without a pause of its own (qBittorrent 5.2)", async () => {
     const same = new Same();
@@ -1578,49 +1580,44 @@ describe("D-13 what the user does has the same result at every program", () => {
     same.end();
   });
 
-  it("offers at a program nothing that cannot be reached there", async () => {
-    for (const c of CASES) {
-      const p = await open(c, ["loading"]);
-      const channel = channelOf(p, "1");
-      const cannot = (d: { capability?: Capability }): boolean =>
-        d.capability !== undefined && !p.can.has(d.capability);
-      for (const d of PROGRAM_DATAPOINTS.filter(cannot)) {
-        expect(p.a.objects.has(`${p.device}.${d.id}`), `${c.name} ${d.id}`).toBe(false);
-      }
-      for (const d of ITEM_DATAPOINTS.filter(cannot)) {
-        expect(p.a.objects.has(`${channel}.${d.id}`), `${c.name} downloads.*.${d.id}`).toBe(false);
-      }
-      // nor a switch or button its driver refuses, wherever the download stands and whatever the settings say
-      for (const situation of ["loading", "finished", "failed"] as const) {
-        for (const deleteFiles of [false, true]) {
-          const pressed = await open(c, [situation], { deleteFiles });
-          await pressAll(pressed);
-          expect(pressed.refused, `${c.name} ${situation}, files ${String(deleteFiles)}`).toEqual([]);
-        }
+  it.each(CASES)("offers at $name nothing that cannot be reached there", async c => {
+    const p = await open(c, ["loading"]);
+    const channel = channelOf(p, "1");
+    const cannot = (d: { capability?: Capability }): boolean => d.capability !== undefined && !p.can.has(d.capability);
+    for (const d of PROGRAM_DATAPOINTS.filter(cannot)) {
+      expect(p.a.objects.has(`${p.device}.${d.id}`), `${c.name} ${d.id}`).toBe(false);
+    }
+    for (const d of ITEM_DATAPOINTS.filter(cannot)) {
+      expect(p.a.objects.has(`${channel}.${d.id}`), `${c.name} downloads.*.${d.id}`).toBe(false);
+    }
+    // nor a switch or button its driver refuses, wherever the download stands and whatever the settings say
+    for (const situation of ["loading", "finished", "failed"] as const) {
+      for (const deleteFiles of [false, true]) {
+        const pressed = await open(c, [situation], { deleteFiles });
+        await pressAll(pressed);
+        expect(pressed.refused, `${c.name} ${situation}, files ${String(deleteFiles)}`).toEqual([]);
       }
     }
   });
 
-  it("offers on a card no choice that changes nothing for the user there", async () => {
-    for (const info of CATALOG) {
-      for (const [key, field] of Object.entries(choicesOf(info))) {
-        let effect = false;
-        for (const situation of ["loading", "finished", "failed"] as const) {
-          const outcomes: { ids: string[]; all: unknown }[] = [];
-          for (const row of [rowOf(info, {}), rowOf(info, { [key]: otherAnswer(info, key, field) })]) {
-            const p = await open({ name: info.type, type: info.type, row }, [situation]);
-            const ids = [...p.a.objects.keys()].filter(id => id.startsWith(p.device));
-            await pressAll(p);
-            expect(p.refused, `${info.type} ${key} ${situation}`).toEqual([]);
-            outcomes.push({ ids, all: everything(p) });
-          }
-          const [before, after] = outcomes;
-          // an answer that only takes a datapoint away is not carried out; a program switched off has none at all
-          const carriedOut = after.ids.length === 0 || before.ids.every(id => after.ids.includes(id));
-          effect ||= carriedOut && !isDeepStrictEqual(before.all, after.all);
+  it.each(CATALOG)("offers on the card of $type no choice that changes nothing for the user there", async info => {
+    for (const [key, field] of Object.entries(choicesOf(info))) {
+      let effect = false;
+      for (const situation of ["loading", "finished", "failed"] as const) {
+        const outcomes: { ids: string[]; all: unknown }[] = [];
+        for (const row of [rowOf(info, {}), rowOf(info, { [key]: otherAnswer(info, key, field) })]) {
+          const p = await open({ name: info.type, type: info.type, row }, [situation]);
+          const ids = [...p.a.objects.keys()].filter(id => id.startsWith(p.device));
+          await pressAll(p);
+          expect(p.refused, `${info.type} ${key} ${situation}`).toEqual([]);
+          outcomes.push({ ids, all: everything(p) });
         }
-        expect(effect, `${info.type} ${key}`).toBe(true);
+        const [before, after] = outcomes;
+        // an answer that only takes a datapoint away is not carried out; a program switched off has none at all
+        const carriedOut = after.ids.length === 0 || before.ids.every(id => after.ids.includes(id));
+        effect ||= carriedOut && !isDeepStrictEqual(before.all, after.all);
       }
+      expect(effect, `${info.type} ${key}`).toBe(true);
     }
   });
 
@@ -1665,27 +1662,28 @@ describe("D-13 what the user does has the same result at every program", () => {
 
   const { items } = read("admin/jsonConfig.json") as { items: Record<string, Item> };
   const settings = [...new Set([...Object.keys(native), ...Object.keys(items), "addResumes"])].flatMap(key =>
-    otherValues(key, native[key], items[key]).map(value => ({ key, value })),
+    otherValues(key, native[key], items[key]).flatMap(value => DEEDS.map(deed => ({ key, value, deed }))),
   );
   it.each(settings)(
-    "offers the setting $key on the settings page if it changes what the downloads do, and it works at no program alone: $value",
-    async ({ key, value }) => {
+    "offers the setting $key on the settings page if it changes what the downloads do, and it works at no program alone: $value, $deed.name",
+    async ({ key, value, deed }) => {
       const same = new Same();
       let works = false;
       for (const c of CASES) {
-        for (const deed of DEEDS) {
-          const before = await done(c, deed, {});
-          const after = await done(c, deed, { [key]: value });
-          // what a program cannot do as the setting says it does not offer
-          if (before && after) {
-            const effect = !isDeepStrictEqual(before, after);
-            works ||= effect;
-            same.check(c.name, `${key} ${String(value)}: it changes "${deed.name}"`, effect);
-            same.check(c.name, `${key} ${String(value)}: what the user sees after "${deed.name}"`, after.seen);
-          }
+        const before = await done(c, deed, {});
+        const after = await done(c, deed, { [key]: value });
+        // what a program cannot do as the setting says it does not offer
+        if (before && after) {
+          const effect = !isDeepStrictEqual(before, after);
+          works ||= effect;
+          same.check(c.name, `${key} ${String(value)}: it changes "${deed.name}"`, effect);
+          same.check(c.name, `${key} ${String(value)}: what the user sees after "${deed.name}"`, after.seen);
         }
       }
-      same.end();
+      // that something is compared shows the deed every program has; a setting may take another one away
+      if (deed.writes.length === 0) {
+        same.end();
+      }
       if (works) {
         const item = items[key];
         expect(item && item.hidden !== true && item.hidden !== "true", `${key} stands on the page`).toBe(true);
