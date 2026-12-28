@@ -38,14 +38,17 @@ vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
 }));
 
-type Items = Record<string, { type?: string; hidden?: string; options?: { value: string }[] }>;
+type Items = Record<
+  string,
+  { type?: string; hidden?: string; disabled?: string | boolean; options?: { value: string }[] }
+>;
 const itemsOf = (schema: unknown): Items => (schema as { items: Items }).items;
 /**
  * @param expr a dialog expression
  * @param data the dialog data
  * @returns what the admin computes for it
  */
-const run = (expr: string | undefined, data: Record<string, unknown>): unknown =>
+const run = (expr: string | boolean | undefined, data: Record<string, unknown>): unknown =>
   expr === undefined ? false : (new Function("data", `return ${expr}`) as (d: unknown) => unknown)(data);
 
 /** A program the catalog reaches both ways: its local entry, its account entry (same product) and its dialog. */
@@ -84,10 +87,6 @@ function waySwitch(program: BothWays): WaySwitch | undefined {
   return undefined;
 }
 
-/** What a dialog asks to reach a program: the address and what belongs to it, only of a program reached locally … */
-const OF_LOCAL = ["host", "port", "https", "path"];
-/** … and the login of the account with the maker and the installation there, only of one reached through the account. */
-const OF_ACCOUNT = ["username", "password", "device", "deviceId"];
 /** The parts of a dialog that ask nothing. */
 const NO_QUESTION = ["infoBox", "staticText", "header", "divider"];
 
@@ -105,7 +104,9 @@ function acts(program: BothWays, items: Items, answer: Record<string, unknown>, 
     formToRow(program.dialog, formFromData(data, opened), "guard"),
     Object.values(items).map(item => Boolean(run(item.hidden, data))),
   ];
-  return !isDeepStrictEqual(does(answer), does({ ...answer, [field]: typeof now === "boolean" ? !now : "7" }));
+  // a choice takes another one of its own, a switch the other position, anything else another text
+  const other = items[field].options?.find(o => o.value !== now)?.value ?? (typeof now === "boolean" ? !now : "7");
+  return !isDeepStrictEqual(does(answer), does({ ...answer, [field]: other }));
 }
 
 describe("D-03 a program reached locally or through an account", () => {
@@ -115,6 +116,13 @@ describe("D-03 a program reached locally or through an account", () => {
       const sw = waySwitch(program);
       expect(sw, `${program.local.type}: a switch whose choices store the two ways`).toBeDefined();
       expect(sw?.choices, program.local.type).toHaveLength(2);
+      // the user can switch there and back: whichever way is chosen, the switch is shown and can be used
+      const item = itemsOf(programForm(program.dialog, { takenKeys: [] }))[sw!.key];
+      for (const way of [sw!.local, sw!.account]) {
+        const chosen = { ...emptyForm(program.dialog), [sw!.key]: way };
+        expect(Boolean(run(item.hidden, chosen)), `${program.local.type}: the switch hidden at ${way}`).toBe(false);
+        expect(Boolean(run(item.disabled, chosen)), `${program.local.type}: the switch locked at ${way}`).toBe(false);
+      }
     }
   });
 
@@ -131,19 +139,14 @@ describe("D-03 a program reached locally or through an account", () => {
         if (field === sw!.key || NO_QUESTION.includes(item.type ?? "")) {
           continue;
         }
-        const shown = [!run(item.hidden, local), !run(item.hidden, account)];
-        if (OF_LOCAL.includes(field)) {
-          expect(shown, `${field}, reached locally and through the account`).toEqual([true, false]);
-        } else if (OF_ACCOUNT.includes(field)) {
-          expect(shown, `${field}, reached locally and through the account`).toEqual([false, true]);
-        } else {
-          // any other field belongs to a way only when it does something there
-          for (const [way, answer, asked] of [
-            ["locally", local, shown[0]],
-            ["through the account", account, shown[1]],
-          ] as const) {
-            expect(!asked || acts(program, items, answer, field), `${field}, reached ${way}`).toBe(true);
-          }
+        // a field belongs to a way exactly when it does something there — which fields those are, the rule leaves open
+        for (const [way, answer] of [
+          ["locally", local],
+          ["through the account", account],
+        ] as const) {
+          expect(!run(item.hidden, answer), `${field}, reached ${way}, is asked`).toBe(
+            acts(program, items, answer, field),
+          );
         }
       }
     }

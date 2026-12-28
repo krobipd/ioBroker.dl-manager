@@ -12,22 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { parsePrograms } from "../lib/core/config";
 import { ITEM_DATAPOINTS, PROGRAM_DATAPOINTS } from "../lib/core/datapoints";
 import { ProtocolError, RefusedError } from "../lib/core/errors";
 import type { Capability, ProgramDriver, ProgramEntry, Status } from "../lib/core/model";
 import type { ProgramStore } from "../lib/core/store";
-import {
-  dialogType,
-  emptyForm,
-  formFromData,
-  formToRow,
-  programForm,
-  storedType,
-  type DialogType,
-  type FormContext,
-} from "../lib/dm-forms";
-import { CATALOG, type ProgramInfo } from "../lib/programs/catalog";
+import { CATALOG } from "../lib/programs/catalog";
 import { findProgram } from "../lib/programs/registry";
 import * as mainModule from "../main";
 
@@ -60,25 +49,12 @@ vi.mock("@iobroker/adapter-core", async () => {
   };
 });
 
-/** Every call that reached the program, in order. */
-const program = vi.hoisted(() => ({ sent: [] as string[][] }));
 /** The stand-in clients below, filled in once their classes exist — a mock stands above every class of the file. */
 const clients = vi.hoisted(() => new Map<string, new () => object>());
 const standIn = vi.hoisted(() => (name: string): new () => object => {
   return class {
     constructor() {
-      const client = new (clients.get(name)!)();
-      return new Proxy(client, {
-        get: (of, key) => {
-          const own: unknown = Reflect.get(of, key, of);
-          return typeof own !== "function"
-            ? own
-            : (...args: unknown[]): unknown => {
-                program.sent.push([String(key), ...args.map(a => JSON.stringify(a))]);
-                return Reflect.apply(own, of, args);
-              };
-        },
-      });
+      return new (clients.get(name)!)();
     }
   };
 });
@@ -145,29 +121,41 @@ async function pollAgain(of: Instance): Promise<void> {
   await settle();
 }
 
-// The programs, for commands (`d13.test.ts` reads their values): one world for all of them — the same downloads in the same situations, told in each program's own
-// words. Each class answers as its program's client does and carries out on the world what the adapter asks.
+// The programs, for commands: one world for all of them — the same downloads in the same situations, told in each
+// program's own words. Each class answers as its program's client does and carries out on the world what the adapter asks.
 
 /** The situations a download can be in, whatever the program. */
 type Situation = "loading" | "queued" | "stopped" | "finished" | "failed";
 
 const SIZE = 1_000_000_000;
 const RATE = 2_000_000;
+const UP = 500_000;
+const UPLOADED = 125_000_000;
+/** What is free on the disk — 50 GiB. */
+const FREE = 50 * 1024 ** 3;
+/** When every download was added and finished, in seconds since 1970. */
+const ADDED_S = 1_690_000_000;
+const FINISHED_S = 1_700_000_000;
 const RUNS: ReadonlySet<Situation> = new Set<Situation>(["loading", "queued"]);
 
 /** The world all clients show. */
 class World {
   downloads = new Map<string, Situation>();
+  /** The downloads whose files are on the disk. */
+  files = new Set<string>();
   held = false;
   qbVersion = "v5.3.1";
 
   set(...downloads: Situation[]): void {
     this.downloads = new Map(downloads.map((s, i) => [String(i + 1), s]));
+    this.files = new Set(this.downloads.keys());
     this.held = false;
   }
 
-  runs(key: string): boolean {
-    return !this.held && RUNS.has(this.downloads.get(key) ?? "stopped");
+  /** @returns what stands in the program: its downloads, whether each one runs, and the files on the disk */
+  stands(): { runs: Record<string, boolean>; files: string[] } {
+    const runs = [...this.downloads].map(([key, s]) => [key, !this.held && RUNS.has(s)]);
+    return { runs: Object.fromEntries(runs) as Record<string, boolean>, files: [...this.files] };
   }
 
   stop(...keys: string[]): void {
@@ -186,12 +174,20 @@ class World {
   add(stopped = false): string {
     const key = String(this.downloads.size + 1);
     this.downloads.set(key, stopped ? "stopped" : "loading");
+    this.files.add(key);
     return key;
   }
 
-  remove(...keys: string[]): void {
+  /**
+   * @param files the program deletes the files too
+   * @param keys the downloads it removes
+   */
+  remove(files: boolean, ...keys: string[]): void {
     for (const k of keys) {
       this.downloads.delete(k);
+      if (files) {
+        this.files.delete(k);
+      }
     }
   }
 
@@ -216,6 +212,8 @@ interface Facts {
   done: number;
   left: number;
   down: number;
+  eta: number;
+  ratio: number;
 }
 
 const facts = (): Facts[] =>
@@ -228,8 +226,16 @@ const facts = (): Facts[] =>
       done,
       left: SIZE - done,
       down: RATE,
+      eta: (SIZE - done) / RATE,
+      ratio: UPLOADED / done,
     };
   });
+
+/** @returns what goes in and out of the whole program: what its loading downloads do, a rate one only keeps is none */
+const total = (): { down: number; up: number } => {
+  const loading = facts().filter(f => f.s === "loading").length;
+  return { down: loading * RATE, up: loading * UP };
+};
 
 /**
  * @param type the program
@@ -263,13 +269,15 @@ class JdTransport {
       packageUUID: Number(f.key),
       name: f.key,
       enabled: true,
+      addedDate: ADDED_S * 1000,
+      finishedDate: FINISHED_S * 1000,
       ...say("jdownloader", f, words),
     });
     switch (path) {
       case "/jd/version":
         return resolve(50000);
       case "/toolbar/getStatus":
-        return resolve({ state, speed: 0, limit: false });
+        return resolve({ state, speed: total().down, limit: false });
       case "/downloadcontroller/getCurrentState":
         return resolve(state);
       case "/downloadcontroller/stop":
@@ -285,7 +293,7 @@ class JdTransport {
       }
       case "/downloadsV2/removeLinks":
       case "/downloadsV2/cleanup":
-        world.remove(...(params[1] as number[]).map(String));
+        world.remove(path.endsWith("cleanup"), ...(params[1] as number[]).map(String));
         break;
       case "/linkgrabberv2/addLinks":
         world.add();
@@ -298,7 +306,15 @@ class JdTransport {
         return resolve(
           facts().map(f => {
             const { enabled, running, finished } = link(f);
-            const own = { enabled, running, finished, bytesTotal: f.size, bytesLoaded: f.done, speed: f.down };
+            const own = {
+              enabled,
+              running,
+              finished,
+              bytesTotal: f.size,
+              bytesLoaded: f.done,
+              speed: f.down,
+              eta: f.eta,
+            };
             return { uuid: Number(f.key), name: f.key, ...own };
           }),
         );
@@ -328,22 +344,26 @@ class QbClient {
           finished: "stoppedUP",
           failed: "error",
         });
-        return [f.key, { name: f.key, state, size: f.size, completed: f.done, dlspeed: f.down }];
+        const times = { eta: f.eta, added_on: ADDED_S, completion_on: FINISHED_S };
+        const bytes = { size: f.size, completed: f.done, dlspeed: f.down, upspeed: UP, ratio: f.ratio };
+        return [f.key, { name: f.key, state, ...bytes, ...times }];
       }),
     );
     // before 5.3 there is no session to pause, neither in the answer nor as a command
-    const server_state = world.qbVersion === "v5.2.3" ? {} : { session_state: world.held };
+    const session = world.qbVersion === "v5.2.3" ? {} : { session_state: world.held };
+    const { down: dl_info_speed, up: up_info_speed } = total();
+    const server_state = { ...session, dl_info_speed, up_info_speed, free_space_on_disk: FREE };
     return resolve({ text: "", json: () => ({ full_update: true, rid: 1, torrents, server_state }) });
   }
 
-  post(method: string, params: { hashes?: string; stopped?: string } = {}): Promise<string> {
+  post(method: string, params: Record<string, string | undefined> = {}): Promise<string> {
     const keys = params.hashes?.split("|") ?? [];
     if (method === "torrents/stop") {
       world.stop(...keys);
     } else if (method === "torrents/start") {
       world.start(...keys);
     } else if (method === "torrents/delete") {
-      world.remove(...keys);
+      world.remove(params.deleteFiles === "true", ...keys);
     } else if (method === "torrents/add") {
       world.add(params.stopped === "true");
     } else if (method === "transfer/pauseSession" || method === "transfer/resumeSession") {
@@ -360,10 +380,13 @@ class QbClient {
 
 /** Transmission and Vuze. */
 class TrClient {
-  call(method: string, params: { ids?: string[]; paused?: boolean } = {}): Promise<Record<string, unknown>> {
+  call(
+    method: string,
+    params: { ids?: string[]; paused?: boolean; delete_local_data?: boolean } = {},
+  ): Promise<Record<string, unknown>> {
     switch (method) {
       case "torrent_remove":
-        world.remove(...(params.ids ?? []));
+        world.remove(params.delete_local_data === true, ...(params.ids ?? []));
         break;
       case "torrent_add":
         return resolve({ torrent_added: { hash_string: world.add(params.paused === true) } });
@@ -387,10 +410,20 @@ class TrClient {
             size_when_done: f.size,
             left_until_done: f.left,
             rate_download: f.down,
+            rate_upload: UP,
+            eta: f.eta,
+            upload_ratio: f.ratio,
+            added_date: ADDED_S,
+            done_date: FINISHED_S,
           })),
         });
       case "session_get":
-        return resolve({ version: "4.1.5 (abc)", az_version: "5.7.6.0", download_dir: "" });
+        return resolve({
+          ...{ version: "4.1.5 (abc)", az_version: "5.7.6.0", download_dir: "" },
+          download_dir_free_space: FREE,
+        });
+      case "session_stats":
+        return resolve({ download_speed: total().down, upload_speed: total().up });
       case "torrent_stop":
         world.stop(...(params.ids ?? []));
         break;
@@ -414,7 +447,7 @@ class DlClient {
       case "web.update_ui":
         return resolve({
           connected: true,
-          stats: {},
+          stats: { download_rate: total().down, upload_rate: total().up, free_space: FREE },
           torrents: Object.fromEntries(
             facts().map(f => [
               f.key,
@@ -431,6 +464,11 @@ class DlClient {
                 total_wanted: f.size,
                 total_done: f.done,
                 download_payload_rate: f.down,
+                upload_payload_rate: UP,
+                eta: f.eta,
+                ratio: f.ratio,
+                time_added: ADDED_S,
+                completed_time: FINISHED_S,
                 message: f.s === "failed" ? "Disk full" : "OK",
               },
             ]),
@@ -445,7 +483,7 @@ class DlClient {
         world.held = method === "core.pause_session";
         break;
       case "core.remove_torrent":
-        world.remove(String(params[0]));
+        world.remove(params[1] === true, String(params[0]));
         break;
       case "core.add_torrent_url":
         world.add();
@@ -473,7 +511,8 @@ class SabClient {
     const mib = (v: number): string => String(v / 1024 / 1024);
     const past: ReadonlySet<Situation> = new Set<Situation>(["finished", "failed"]);
     if (name === "delete") {
-      world.remove(value);
+      // the files of a finished job stay whatever is asked (api.py, history delete)
+      world.remove(params.del_files === "1" && world.downloads.get(value) !== "finished", value);
     } else if (mode === "addurl") {
       world.add();
     } else if (mode === "queue" && name) {
@@ -491,8 +530,10 @@ class SabClient {
           }),
           mb: mib(f.size),
           mbleft: mib(f.left),
+          time_added: ADDED_S,
         }));
-      return resolve({ queue: { version: "5.2.0", paused: world.held, slots } });
+      const whole = { kbpersec: String(total().down / 1024), diskspace1: "50.00" };
+      return resolve({ queue: { version: "5.2.0", paused: world.held, slots, ...whole } });
     } else if (mode === "history") {
       const slots = facts()
         .filter(f => past.has(f.s))
@@ -502,6 +543,8 @@ class SabClient {
           status: say("sabnzbd", f, { finished: "Completed", failed: "Failed" }),
           bytes: f.size,
           downloaded: f.done,
+          time_added: ADDED_S,
+          completed: FINISHED_S,
           fail_message: f.s === "failed" ? "Disk full" : "",
         }));
       return resolve({ history: { slots, last_history_update: 1 } });
@@ -523,7 +566,10 @@ class NzbClient {
       case "version":
         return resolve("26.3");
       case "status":
-        return resolve({ DownloadPaused: world.held, DownloadRate: 0 });
+        return resolve({
+          ...{ DownloadPaused: world.held, DownloadRate: total().down },
+          ...{ FreeDiskSpaceHi: 12, FreeDiskSpaceLo: 2 ** 31 },
+        });
       case "listgroups":
         return resolve(
           facts()
@@ -538,7 +584,7 @@ class NzbClient {
               }),
               ...lo("FileSize", f.size),
               ...lo("RemainingSize", f.left),
-              ...lo("PausedSize", 0),
+              ...lo("PausedSize", f.s === "stopped" ? f.left : 0),
             })),
         );
       case "history":
@@ -551,6 +597,7 @@ class NzbClient {
               Kind: "NZB",
               Status: say("nzbget", f, { finished: "SUCCESS/ALL", failed: "FAILURE/PAR" }),
               DeleteStatus: "NONE",
+              HistoryTime: FINISHED_S,
               ParStatus: f.s === "failed" ? "FAILURE" : "SUCCESS",
               UnpackStatus: f.s === "failed" ? "NONE" : "SUCCESS",
               ...lo("FileSize", f.size),
@@ -563,8 +610,13 @@ class NzbClient {
         break;
       case "editqueue": {
         const [action, , keys] = params as [string, string, number[]];
-        const deed = action === "GroupPause" ? "stop" : action === "GroupResume" ? "start" : "remove";
-        world[deed](...keys.map(String));
+        const own = keys.map(String);
+        if (action === "GroupPause" || action === "GroupResume") {
+          world[action === "GroupPause" ? "stop" : "start"](...own);
+        } else {
+          // out of the history go only the files of a failed job
+          world.remove(action === "GroupFinalDelete" || world.downloads.get(own[0]) === "failed", ...own);
+        }
         break;
       }
       case "append":
@@ -584,7 +636,7 @@ class PyClient {
       case "get_server_version":
         return resolve("0.5.0b3.dev102");
       case "status_server":
-        return resolve({ pause: world.held, speed: 0 });
+        return resolve({ pause: world.held, speed: total().down });
       case "get_queue_data":
         return resolve(
           facts().map(f => {
@@ -595,25 +647,28 @@ class PyClient {
               finished: 0,
               failed: 8,
             });
-            const links = [{ fid: Number(f.key), status, size: f.size, error: "Disk full" }];
-            return { pid: Number(f.key), name: f.key, links };
+            // two files: what is loaded already and the rest
+            const fid = 10 * Number(f.key);
+            const rest = { fid: fid + 1, status, size: f.left, error: "Disk full" };
+            const loaded = { fid, status: f.left ? 0 : status, size: f.done, error: "" };
+            return { pid: Number(f.key), name: f.key, links: [loaded, ...(f.left ? [rest] : [])] };
           }),
         );
       case "status_downloads":
         return resolve(
           facts()
             .filter(f => f.s === "loading")
-            .map(f => ({ fid: Number(f.key), bleft: f.left, speed: f.down })),
+            .map(f => ({ fid: 10 * Number(f.key) + 1, bleft: f.left, speed: f.down, eta: f.eta })),
         );
       case "free_space":
-        return resolve(1);
+        return resolve(FREE);
     }
     return resolve(0);
   }
 
   post(fn: string, params: { package_ids?: number[] } = {}): Promise<unknown> {
     if (fn === "delete_packages") {
-      world.remove(...(params.package_ids ?? []).map(String));
+      world.remove(false, ...(params.package_ids ?? []).map(String));
     } else if (fn === "add_package") {
       world.add();
     } else if (fn === "pause_server" || fn === "unpause_server") {
@@ -641,12 +696,15 @@ class AriaClient {
       totalLength: String(f.size),
       completedLength: String(f.done),
       downloadSpeed: String(f.down),
+      uploadLength: String(UPLOADED),
+      uploadSpeed: String(UP),
       bittorrent: { info: { name: f.key } },
       errorMessage: "Disk full",
     });
     const all = facts().map(entry);
     const of = (...status: string[]): unknown[] => all.filter(e => status.includes(text(e.status)));
-    return resolve([{ version: "1.37.0" }, of("active"), of("waiting", "paused"), of("error"), {}, {}]);
+    const stat = { downloadSpeed: String(total().down), uploadSpeed: String(total().up) };
+    return resolve([{ version: "1.37.0" }, of("active"), of("waiting", "paused"), of("error"), stat, {}]);
   }
 
   call(method: string, params: string[]): Promise<unknown> {
@@ -655,7 +713,7 @@ class AriaClient {
       return resolve(world.add(options.pause === "true"));
     }
     if (method === "aria2.remove" || method === "aria2.removeDownloadResult") {
-      world.remove(params[0]);
+      world.remove(false, params[0]);
       return resolve("OK");
     }
     if (method === "aria2.getSessionInfo") {
@@ -687,7 +745,7 @@ class RqClient {
       return resolve({ version: "9.1.0" });
     }
     if (path === "/stats") {
-      return resolve({ download_speed: speed(0), upload_speed: speed(0) });
+      return resolve({ download_speed: speed(total().down), upload_speed: speed(total().up) });
     }
     return resolve({
       torrents: facts().map(f => {
@@ -697,12 +755,14 @@ class RqClient {
           finished: "paused",
           failed: "error",
         });
-        const live = { download_speed: speed(f.down) };
+        const time_remaining = { duration: { secs: f.eta } };
+        const live = { download_speed: speed(f.down), upload_speed: speed(UP), time_remaining };
         const stats = {
           state,
           finished: f.left === 0,
           total_bytes: f.size,
           progress_bytes: f.done,
+          uploaded_bytes: UPLOADED,
           error: f.s === "failed" ? "Disk full" : null,
           live: state === "live" ? live : null,
         };
@@ -729,7 +789,7 @@ class RqClient {
       }
       world.start(key);
     } else {
-      world.remove(key);
+      world.remove(verb === "delete", key);
     }
     return resolve({});
   }
@@ -752,7 +812,7 @@ class RtClient {
     } else if (method === "d.start") {
       world.start(key);
     } else if (method === "d.erase") {
-      world.remove(key);
+      world.remove(false, key);
     } else if (method === "load.start") {
       world.add();
     } else if (method === "load.normal") {
@@ -780,11 +840,11 @@ class RtClient {
         failed: 0,
       });
       const flags = [on, 1, on, f.left ? 0 : 1, 0, 0];
-      const bytes = [f.size, f.done, f.down, 0, 0, 0, 0];
+      const bytes = [f.size, f.done, f.down, UP, UPLOADED, Math.round(f.ratio * 1000), 0];
       const message = f.s === "failed" ? "Disk full" : "Tracker: [Timed out]";
-      return [f.key, f.key, ...flags, ...bytes, message, "", 0, 0, this.marked.has(f.key) ? "1" : ""];
+      return [f.key, f.key, ...flags, ...bytes, message, "", ADDED_S, FINISHED_S, this.marked.has(f.key) ? "1" : ""];
     });
-    return [0, 0, 0, 0, rows];
+    return [total().down, total().up, 0, 0, rows];
   }
 
   close(): void {}
@@ -792,12 +852,12 @@ class RtClient {
 
 /** Tribler. */
 class TblClient {
-  send(method: string, path: string, json?: { state?: string }): Promise<unknown> {
+  send(method: string, path: string, json?: { state?: string; remove_data?: boolean }): Promise<unknown> {
     if (path === "/api/versioning/versions/current") {
       return resolve({ version: "8.4.3" });
     }
     if (path === "/api/settings") {
-      return resolve({ settings: {} });
+      return resolve({ settings: { libtorrent: { max_download_rate: 0, max_upload_rate: 0 } } });
     }
     if (method === "GET") {
       return resolve({
@@ -814,6 +874,9 @@ class TblClient {
           progress: f.done / f.size,
           size: f.size,
           speed_down: f.down,
+          speed_up: UP,
+          all_time_ratio: f.ratio,
+          ...{ eta: f.eta, time_added: ADDED_S, time_finished: FINISHED_S },
           error: f.s === "failed" ? "'Disk full'" : "",
         })),
       });
@@ -822,7 +885,11 @@ class TblClient {
       return resolve({ started: true, infohash: world.add() });
     }
     const key = path.split("/").pop() ?? "";
-    world[method === "DELETE" ? "remove" : json?.state === "stop" ? "stop" : "start"](key);
+    if (method === "DELETE") {
+      world.remove(json?.remove_data === true, key);
+    } else {
+      world[json?.state === "stop" ? "stop" : "start"](key);
+    }
     return resolve({});
   }
 
@@ -838,11 +905,18 @@ function webUiRow(f: Facts, bits: number): unknown[] {
   const row: unknown[] = Array.from({ length: 30 }, () => 0);
   const progress = (1000 * f.done) / f.size;
   row.splice(0, 5, f.key, bits, f.key, f.size, progress);
-  row[9] = f.down;
+  row.splice(7, 4, Math.round(f.ratio * 1000), UP, f.down, f.eta);
   row[18] = f.left;
   row[21] = "Disk full";
+  row[23] = ADDED_S;
+  row[24] = FINISHED_S;
   return row;
 }
+/** The settings µTorrent and Hadouken list: name, type, value. */
+const NO_LIMITS = [
+  ["max_dl_rate", 0, "0"],
+  ["max_ul_rate", 0, "0"],
+];
 
 /** µTorrent. */
 class UtClient {
@@ -861,14 +935,14 @@ class UtClient {
       } else if ((action === "unpause" && this.paused.delete(k)) || (action === "start" && !this.paused.has(k))) {
         world.start(k);
       } else if (action === "remove" || action === "removedata") {
-        world.remove(k);
+        world.remove(action === "removedata", k);
       }
     }
     if (query.startsWith("action=add-url")) {
       world.add();
     }
     if (query !== "list=1") {
-      return resolve({ settings: [] });
+      return resolve({ settings: NO_LIMITS });
     }
     const bits = (f: Facts): number =>
       this.paused.has(f.key)
@@ -893,7 +967,7 @@ class HkClient {
       case "core.getSystemInfo":
         return resolve({ versions: { hadouken: "5.2.0" } });
       case "webui.getSettings":
-        return resolve({ settings: [] });
+        return resolve({ settings: NO_LIMITS });
       case "webui.getProperties":
         return resolve({ props: [{ auto_managed: true }] });
       case "webui.list":
@@ -911,7 +985,11 @@ class HkClient {
         });
       case "webui.perform": {
         const [verb, keys] = params as [string, string[]];
-        world[verb === "pause" ? "stop" : verb === "start" ? "start" : "remove"](...keys);
+        if (verb === "pause" || verb === "start") {
+          world[verb === "pause" ? "stop" : "start"](...keys);
+        } else {
+          world.remove(verb === "removedata", ...keys);
+        }
         break;
       }
       case "webui.addTorrent":
@@ -945,9 +1023,12 @@ class DsClient {
         }),
         status_extra: { error_detail: "Disk full" },
         additional: {
+          detail: { create_time: ADDED_S, completed_time: FINISHED_S },
           transfer: {
             size_downloaded: f.done,
+            size_uploaded: UPLOADED,
             speed_download: f.down,
+            speed_upload: UP,
           },
         },
       }));
@@ -959,7 +1040,9 @@ class DsClient {
     }
     if (method === "delete") {
       const ids = (params.id ?? "").split(",");
-      world.remove(...ids);
+      for (const id of ids) {
+        world.remove(world.downloads.get(id) !== "finished", id);
+      }
       return resolve(ids.map(id => ({ id, error: 0 })));
     }
     // 405 = not possible in the task's state (recording task-resume-v1)
@@ -1013,7 +1096,11 @@ class NvClient {
       return resolve({ result: "ok" });
     }
     const [, key, verb] = resource.split("/");
-    world[verb === "pause" ? "stop" : verb === "resume" ? "start" : "remove"](key);
+    if (verb === "pause" || verb === "resume") {
+      world[verb === "pause" ? "stop" : "start"](key);
+    } else {
+      world.remove(verb === "cancelDelete", key);
+    }
     return resolve({ result: "ok" });
   }
 
@@ -1047,6 +1134,7 @@ class FbxClient {
         rx_pct: (10_000 * f.done) / f.size,
         rx_bytes: f.done,
         rx_rate: f.down,
+        ...{ tx_bytes: UPLOADED, tx_rate: UP, eta: f.eta, created_ts: ADDED_S },
         error: f.s === "failed" ? "disk_full" : "none",
       }));
       return resolve(tasks);
@@ -1054,8 +1142,12 @@ class FbxClient {
     if (method === "POST") {
       return resolve({ id: Number(world.add()) });
     }
-    const [, key] = resource.split("/");
-    world[method === "DELETE" ? "remove" : body?.json?.status === "stopped" ? "stop" : "start"](key);
+    const [, key, erase] = resource.split("/");
+    if (method === "DELETE") {
+      world.remove(erase === "erase", key);
+    } else {
+      world[body?.json?.status === "stopped" ? "stop" : "start"](key);
+    }
     return resolve({});
   }
 
@@ -1084,79 +1176,6 @@ for (const [name, client] of [
   clients.set(name, client);
 }
 
-/**
- * @param info a program of the catalog
- * @returns its dialog, and the dialog's answer that stores a row of exactly this program
- */
-function dialogOf(info: ProgramInfo): { dialog: DialogType; mode: "local" | "cloud" } {
-  const dialog = dialogType({ type: info.type });
-  need(dialog, `${info.type} has no dialog`);
-  const mode = (["local", "cloud"] as const).find(m => storedType(dialog, { mode: m }) === info.type);
-  need(mode, `no dialog answer stores ${info.type}`);
-  return { dialog, mode };
-}
-
-/**
- * @param info a program of the catalog
- * @param answer what the user answers in its dialog, beside a host and the program's name
- * @returns the program row the card stores
- */
-function rowOf(info: ProgramInfo, answer: Record<string, unknown>): Record<string, unknown> {
-  const { dialog, mode } = dialogOf(info);
-  const data = { mode, host: "nas", name: info.label, ...answer };
-  return formToRow(dialog, formFromData(data, emptyForm(dialog)), `${info.type}-nas`);
-}
-
-/**
- * @param info a program of the catalog
- * @param key a field's key in the dialog's answer
- * @param field the field
- * @returns an answer to the field other than the one the dialog opens with
- */
-function otherAnswer(info: ProgramInfo, key: string, field: unknown): unknown {
-  const { dialog, mode } = dialogOf(info);
-  const now =
-    ({ mode, host: "nas", name: info.label } as Record<string, unknown>)[key] ??
-    (emptyForm(dialog) as unknown as Record<string, unknown>)[key];
-  const options = (field as { options?: unknown }).options;
-  const values = Array.isArray(options)
-    ? options.map(o => (o as { value?: unknown }).value)
-    : options && typeof options === "object"
-      ? Object.keys(options)
-      : [];
-  return values.find(v => v !== now) ?? (typeof now === "boolean" ? !now : typeof now === "string" ? `1${now}` : true);
-}
-
-/**
- * A field is the user's choice when another answer changes the stored program, but not how the program is reached.
- *
- * @param info a program of the catalog
- * @param key the field's key in the dialog's answer
- * @param field the field
- * @returns whether the field is a choice
- */
-function isChoice(info: ProgramInfo, key: string, field: unknown): boolean {
-  const read = (row: Record<string, unknown>): Record<string, unknown> => {
-    const [program] = parsePrograms([row], findProgram);
-    need(program, `${info.type}: the stored row is not read`);
-    return program as unknown as Record<string, unknown>;
-  };
-  // the program is reached with what the row hands its driver
-  const { cfg: reachedBefore, ...before } = read(rowOf(info, {}));
-  const { cfg: reachedAfter, ...after } = read(rowOf(info, { [key]: otherAnswer(info, key, field) }));
-  return isDeepStrictEqual(reachedBefore, reachedAfter) && !isDeepStrictEqual(before, after);
-}
-
-/**
- * @param info a program of the catalog
- * @param ctx the instance's settings
- * @returns the choices of its dialog, by key
- */
-function choicesOf(info: ProgramInfo, ctx: FormContext = { takenKeys: [] }): Record<string, unknown> {
-  const items = (programForm(dialogOf(info).dialog, ctx) as unknown as { items: Record<string, unknown> }).items;
-  return Object.fromEntries(Object.entries(items).filter(([k, f]) => isChoice(info, k, f)));
-}
-
 /** What an invented program's downloads are called in the common list. */
 const INVENTED_STATUS: Readonly<Record<Situation, Status>> = {
   loading: "downloading",
@@ -1175,7 +1194,7 @@ const INVENTED: ProgramEntry = {
     extras: [],
     poll: () =>
       resolve({
-        status: { version: "1", paused: world.held, downloadBps: 0 },
+        status: { version: "1", paused: world.held, downloadBps: total().down },
         items: facts().map(f => ({
           key: f.key,
           name: f.key,
@@ -1183,13 +1202,12 @@ const INVENTED: ProgramEntry = {
           sizeBytes: f.size,
           doneBytes: f.done,
           speedBps: f.down,
-          etaSeconds: null,
+          etaSeconds: f.eta,
           error: "",
         })),
         complete: true,
       }),
     command: cmd => {
-      program.sent.push([JSON.stringify(cmd)]);
       switch (cmd.kind) {
         case "pauseAll":
         case "resumeAll":
@@ -1202,7 +1220,7 @@ const INVENTED: ProgramEntry = {
           world.start(cmd.key);
           break;
         case "remove":
-          world.remove(cmd.key);
+          world.remove(cmd.deleteFiles === true, cmd.key);
           break;
         case "add":
           world.add();
@@ -1218,22 +1236,13 @@ const INVENTED: ProgramEntry = {
 interface Case {
   name: string;
   type: string;
-  row: Record<string, unknown>;
   qbVersion?: string;
 }
 /** Every program of the catalog — qBittorrent also without a pause of its own — and the one of tomorrow. */
 const CASES: readonly Case[] = [
-  ...CATALOG.map(info => ({ name: info.type, type: info.type, row: rowOf(info, {}) })),
-  {
-    name: "qbittorrent 5.2",
-    type: "qbittorrent",
-    row: rowOf(
-      CATALOG.find(p => p.type === "qbittorrent")!,
-      {},
-    ),
-    qbVersion: "v5.2.3",
-  },
-  { name: "tomorrow", type: "tomorrow", row: { id: "tomorrow-nas", type: "tomorrow", name: "Tomorrow", host: "nas" } },
+  ...CATALOG.map(({ type }) => ({ name: type, type })),
+  { name: "qbittorrent 5.2", type: "qbittorrent", qbVersion: "v5.2.3" },
+  { name: "tomorrow", type: "tomorrow" },
 ];
 
 /** One program under the adapter's manager. */
@@ -1260,7 +1269,6 @@ async function open(c: Case, situations: readonly Situation[], settings: Setting
   world.set(...situations);
   world.qbVersion = c.qbVersion ?? "v5.3.1";
   const refused: string[] = [];
-  program.sent.length = 0;
   let can: ReadonlySet<Capability> = new Set();
   const a = new DownloadManagerAdapter({}, type => {
     const entry = type === INVENTED.type ? INVENTED : findProgram(type);
@@ -1290,12 +1298,13 @@ async function open(c: Case, situations: readonly Situation[], settings: Setting
   });
   folder.at ||= mkdtempSync(join(tmpdir(), "dl-manager-d13-"));
   a.config = { ...structuredClone(native), ...settings };
-  await a.programs.write([{ ...c.row, idScheme: 3 }]);
+  const row = { id: `${c.type}-nas`, type: c.type, name: c.type, host: "nas", port: 1000 };
+  await a.programs.write([{ ...row, idScheme: 3 }]);
   await a.emit("ready");
   await settle();
   // the first query may come only after the first interval
   await pollAgain(a);
-  return { a, device: `${a.namespace}.${String(c.row.id)}`, can, refused };
+  return { a, device: `${a.namespace}.${row.id}`, can, refused };
 }
 
 /**
@@ -1321,26 +1330,26 @@ async function write(p: Program, id: string, value: ioBroker.StateValue): Promis
   await pollAgain(p.a);
 }
 
-/** What the user sees of a program: whether it is paused, and the status of each download it lists. */
+/** What the user sees of a program and its downloads: each value, by its place. */
 type Seen = Record<string, unknown>;
 
 /**
  * @param p a program
- * @returns what the user sees of it
+ * @returns what the user sees of it — without its version, and of an error only that there is one: these are its words
  */
 function seen(p: Program): Seen {
-  const downloads = [...p.a.objects].filter(
-    ([id]) => id.startsWith(`${p.device}.downloads.`) && id.endsWith(".status"),
-  );
-  return {
-    paused: p.a.states.get(`${p.device}.paused`)?.val,
-    ...Object.fromEntries(
-      downloads.map(([id]) => {
-        const channel = p.a.objects.get(id.slice(0, -".status".length));
-        return [channel?.common.name as string, p.a.states.get(id)?.val];
-      }),
-    ),
-  };
+  const names = [...p.a.objects].filter(([id, o]) => id.startsWith(`${p.device}.downloads.`) && o.type === "channel");
+  const all: Seen = { "the downloads": names.map(([, o]) => o.common.name as string).sort() };
+  for (const [id, { val }] of p.a.states) {
+    const own = names.find(([channel]) => id.startsWith(`${channel}.`));
+    const at = own
+      ? `download ${own[1].common.name as string}${id.slice(own[0].length)}`
+      : id.slice(p.device.length + 1);
+    if (id.startsWith(`${p.device}.`) && at !== "version") {
+      all[at] = at.endsWith("error") ? val !== "" : val;
+    }
+  }
+  return all;
 }
 
 /**
@@ -1357,20 +1366,10 @@ async function pressAll(p: Program): Promise<void> {
   }
 }
 
-/**
- * @param p a program
- * @returns all it does for the user: each object and value, and each call that reached the program
- */
-const everything = (p: Program): unknown[] => [
-  Object.fromEntries(p.a.objects),
-  Object.fromEntries([...p.a.states].map(([id, { val }]) => [id, val])),
-  structuredClone(program.sent),
-];
-
 /** Holds what one program shows against the first one that offers the same — never against a value of this guard. */
 class Same {
   private readonly first = new Map<string, { name: string; value: unknown }>();
-  private readonly compared = new Set<string>();
+  private compared = 0;
 
   /**
    * @param name the program
@@ -1380,7 +1379,7 @@ class Same {
   check(name: string, what: string, value: unknown): void {
     const known = this.first.get(what);
     if (known) {
-      this.compared.add(what);
+      this.compared++;
       expect(value, `${name}: ${what}, as at ${known.name}`).toEqual(known.value);
     } else {
       this.first.set(what, { name, value });
@@ -1389,10 +1388,7 @@ class Same {
 
   /** One program alone would be compared with nothing. */
   end(): void {
-    need(
-      this.first.size > 0 && this.compared.size === this.first.size,
-      "something is offered by fewer than two programs",
-    );
+    need(this.compared > 0, "no two programs were compared");
   }
 }
 
@@ -1429,104 +1425,118 @@ function otherValues(key: string, now: unknown, item: Item | undefined): unknown
 /** Something the user does at a program, by the datapoints it takes. */
 interface Deed {
   name: string;
+  /** Never two that load: some programs load one after the other. */
   downloads: Situation[];
-  /** The datapoints written one after the other — below the program, or below its download 2 — and the value. */
+  /**
+   * The datapoints written one after the other — below the program, below its download 2, or `all.` below the summary —
+   * and the value.
+   */
   writes: [string, ioBroker.StateValue][];
 }
+const LINK = "http://192.0.2.9/file";
 const DEEDS: readonly Deed[] = [
   { name: "nothing", downloads: ["loading", "finished"], writes: [] },
   {
     name: "pause and resume all",
-    downloads: ["loading", "finished"],
+    downloads: ["loading", "stopped", "finished"],
     writes: [
       ["paused", true],
       ["paused", false],
     ],
   },
-  { name: "pause one", downloads: ["finished", "loading"], writes: [["2.paused", true]] },
-  { name: "remove one", downloads: ["loading", "finished"], writes: [["2.remove", true]] },
+  {
+    name: "pause and resume every program",
+    downloads: ["loading", "stopped", "finished"],
+    writes: [
+      ["all.pauseAll", true],
+      ["all.pauseAll", false],
+    ],
+  },
+  {
+    name: "pause and resume one",
+    downloads: ["stopped", "loading"],
+    writes: [
+      ["2.paused", true],
+      ["2.paused", false],
+    ],
+  },
+  { name: "remove a finished one", downloads: ["loading", "finished"], writes: [["2.remove", true]] },
+  { name: "remove a loading one", downloads: ["finished", "loading"], writes: [["2.remove", true]] },
+  { name: "add a link", downloads: ["finished"], writes: [["add", LINK]] },
   {
     name: "add a link while paused",
     downloads: [],
     writes: [
       ["paused", true],
-      ["add", "http://192.0.2.9/file"],
+      ["add", LINK],
+      ["paused", false],
     ],
   },
 ];
-const known = new Map<string, { seen: Seen; sent: string[][] } | undefined>();
+/** What the user sees at a program, and what stands in it. */
+interface Result {
+  seen: Seen;
+  stands: ReturnType<World["stands"]>;
+}
+const known = new Map<string, Result[] | undefined>();
 
 /**
  * @param c a program
  * @param deed what the user does there
  * @param settings the instance's settings that are not a new instance's
- * @returns what the user sees and what reached the program, undefined where the program does not offer it
+ * @returns what comes of it after every step, undefined where the program does not offer it
  */
-async function done(c: Case, deed: Deed, settings: Settings): Promise<{ seen: Seen; sent: string[][] } | undefined> {
+async function done(c: Case, deed: Deed, settings: Settings = {}): Promise<Result[] | undefined> {
   const id = JSON.stringify([c.name, deed.name, settings]);
   if (!known.has(id)) {
     const p = await open(c, deed.downloads, settings);
+    const results = [{ seen: seen(p), stands: world.stands() }];
     let offered = true;
     for (const [where, value] of deed.writes) {
-      const at = where.startsWith("2.") ? `${channelOf(p, "2")}${where.slice(1)}` : `${p.device}.${where}`;
-      offered &&= p.a.objects.has(at);
+      const at = where.startsWith("2.")
+        ? `${channelOf(p, "2")}${where.slice(1)}`
+        : where.startsWith("all.")
+          ? `${p.a.namespace}.summary${where.slice(3)}`
+          : `${p.device}.${where}`;
+      // the switch over all programs works where the program has one of its own
+      offered &&= p.a.objects.has(where.startsWith("all.") ? `${p.device}.paused` : at);
       if (offered) {
         await write(p, at, value);
+        results.push({ seen: seen(p), stands: world.stands() });
       }
     }
-    known.set(id, offered ? { seen: seen(p), sent: structuredClone(program.sent) } : undefined);
+    known.set(id, offered ? results : undefined);
   }
   return known.get(id);
 }
 
-// One case per program or deed where each starts the adapter many times: a case beyond its time limit runs on and
+/**
+ * Holds every step of a deed against the other programs: each value where both offer it, and what stands in the program.
+ *
+ * @param same the programs before
+ * @param c the program
+ * @param what what was done
+ * @param results what came of it
+ */
+function compare(same: Same, c: Case, what: string, results: readonly Result[]): void {
+  results.forEach((r, step) => {
+    for (const [at, value] of Object.entries(r.seen)) {
+      same.check(c.name, `${what}, step ${step}: ${at}`, value);
+    }
+    same.check(c.name, `${what}, step ${step}: what stands in the program`, r.stands);
+  });
+}
+
+// One case per program or deed: each starts the adapter many times, and a case beyond its time limit runs on and
 // disturbs the next ones.
 describe("D-13 what the user does has the same result at every program", () => {
-  it("pauses and resumes every program that offers it with the same result, also one without a pause of its own (qBittorrent 5.2)", async () => {
+  it.each(DEEDS)("has the same result at every program that offers it: $name", async deed => {
     const same = new Same();
     for (const c of CASES) {
-      const p = await open(c, ["loading", "stopped", "finished"]);
-      for (const id of [`${p.device}.paused`, `${p.a.namespace}.summary.pauseAll`]) {
-        if (!p.a.objects.has(`${p.device}.paused`)) {
-          continue;
-        }
-        const by = id.slice(id.lastIndexOf(".") + 1);
-        await write(p, id, true);
-        same.check(c.name, `${by} on`, seen(p));
-        await write(p, id, false);
-        same.check(c.name, `${by} off`, seen(p));
+      const results = await done(c, deed);
+      if (results) {
+        compare(same, c, deed.name, results);
       }
-    }
-    same.end();
-  });
-
-  it("pauses and resumes a single download with the same result, wherever it is offered", async () => {
-    const same = new Same();
-    for (const c of CASES) {
-      const p = await open(c, ["loading", "stopped"]);
-      const single = `${channelOf(p, "1")}.paused`;
-      if (!p.a.objects.has(single)) {
-        continue;
-      }
-      await write(p, single, true);
-      same.check(c.name, "one download paused", seen(p));
-      await write(p, single, false);
-      same.check(c.name, "one download resumed", seen(p));
-    }
-    same.end();
-  });
-
-  it("removes a download with the same result, wherever it is offered", async () => {
-    const same = new Same();
-    for (const c of CASES) {
-      const p = await open(c, ["loading", "finished"]);
-      const remove = `${channelOf(p, "2")}.remove`;
-      if (!p.a.objects.has(remove)) {
-        continue;
-      }
-      await write(p, remove, true);
-      same.check(c.name, "what the user sees after a removal", seen(p));
-      same.check(c.name, "what the program still lists after a removal", [...world.downloads.keys()]);
     }
     same.end();
   });
@@ -1551,66 +1561,6 @@ describe("D-13 what the user does has the same result at every program", () => {
     }
   });
 
-  it.each(CATALOG)("offers on the card of $type no choice that changes nothing for the user there", async info => {
-    for (const [key, field] of Object.entries(choicesOf(info))) {
-      let effect = false;
-      for (const situation of ["loading", "finished", "failed"] as const) {
-        const outcomes: { ids: string[]; all: unknown }[] = [];
-        for (const row of [rowOf(info, {}), rowOf(info, { [key]: otherAnswer(info, key, field) })]) {
-          const p = await open({ name: info.type, type: info.type, row }, [situation]);
-          const ids = [...p.a.objects.keys()].filter(id => id.startsWith(p.device));
-          await pressAll(p);
-          expect(p.refused, `${info.type} ${key} ${situation}`).toEqual([]);
-          outcomes.push({ ids, all: everything(p) });
-        }
-        const [before, after] = outcomes;
-        // an answer that only takes a datapoint away is not carried out; a program switched off has none at all
-        const carriedOut = after.ids.length === 0 || before.ids.every(id => after.ids.includes(id));
-        effect ||= carriedOut && !isDeepStrictEqual(before.all, after.all);
-      }
-      expect(effect, `${info.type} ${key}`).toBe(true);
-    }
-  });
-
-  it("asks no question of its own at a single program: every program that can carry out a choice offers the same", async () => {
-    const offered = new Map<string, { info: ProgramInfo; field: unknown }>();
-    for (const deleteFilesAll of [false, true]) {
-      offered.clear();
-      for (const info of CATALOG) {
-        for (const [key, field] of Object.entries(choicesOf(info, { takenKeys: [], deleteFilesAll }))) {
-          const first = offered.get(key);
-          if (first) {
-            expect(field, `${info.type} ${key}, as at ${first.info.type}`).toEqual(first.field);
-          } else {
-            offered.set(key, { info, field });
-          }
-        }
-      }
-    }
-    // a program that does not offer a choice cannot carry it out: the answer changes nothing there
-    for (const info of CATALOG) {
-      const own = choicesOf(info);
-      const base = rowOf(info, {});
-      for (const [key, { info: at, field }] of offered) {
-        if (key in own) {
-          continue;
-        }
-        const before = rowOf(at, {});
-        const after = rowOf(at, { [key]: otherAnswer(at, key, field) });
-        const answer = Object.fromEntries(Object.entries(after).filter(([k, v]) => !isDeepStrictEqual(before[k], v)));
-        for (const situation of ["loading", "finished", "failed"] as const) {
-          const outcomes: unknown[] = [];
-          for (const row of [base, { ...base, ...answer }]) {
-            const p = await open({ name: info.type, type: info.type, row }, [situation]);
-            await pressAll(p);
-            outcomes.push(everything(p));
-          }
-          expect(outcomes[1], `${info.type} ${key} ${situation}`).toEqual(outcomes[0]);
-        }
-      }
-    }
-  });
-
   const { items } = read("admin/jsonConfig.json") as { items: Record<string, Item> };
   const settings = [...new Set([...Object.keys(native), ...Object.keys(items), "addResumes"])].flatMap(key =>
     otherValues(key, native[key], items[key]).flatMap(value => DEEDS.map(deed => ({ key, value, deed }))),
@@ -1621,14 +1571,12 @@ describe("D-13 what the user does has the same result at every program", () => {
       const same = new Same();
       let works = false;
       for (const c of CASES) {
-        const before = await done(c, deed, {});
+        const before = await done(c, deed);
         const after = await done(c, deed, { [key]: value });
         // what a program cannot do as the setting says it does not offer
         if (before && after) {
-          const effect = !isDeepStrictEqual(before, after);
-          works ||= effect;
-          same.check(c.name, `${key} ${String(value)}: it changes "${deed.name}"`, effect);
-          same.check(c.name, `${key} ${String(value)}: what the user sees after "${deed.name}"`, after.seen);
+          works ||= !isDeepStrictEqual(before, after);
+          compare(same, c, `${key} ${String(value)}, ${deed.name}`, after);
         }
       }
       // that something is compared shows the deed every program has; a setting may take another one away

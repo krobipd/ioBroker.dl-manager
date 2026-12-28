@@ -12,10 +12,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
-import { sameProgram } from "../lib/core/config";
-import type { ProgramConfig } from "../lib/core/model";
 import { DlDeviceManagement, type DmHost } from "../lib/device-management";
-import { emptyForm, formFromData, formToRow, OFFERED, programForm, type DialogType } from "../lib/dm-forms";
+import { dialogType, OFFERED, programForm, type DialogType } from "../lib/dm-forms";
 import { CATALOG } from "../lib/programs/catalog";
 
 /**
@@ -36,7 +34,7 @@ vi.mock("@iobroker/adapter-core", () => ({
 }));
 
 type Row = Record<string, unknown>;
-type Items = Record<string, { type?: string; options?: { value: string }[] }>;
+type Items = Record<string, { type?: string; hidden?: string | boolean; options?: { value: string }[] }>;
 
 /** The JDownloader instances every My.JDownloader account of this guard has. */
 const INSTANCES = [
@@ -64,8 +62,11 @@ interface Cards {
    * @returns how many dialogs the button opened
    */
   add(type: string, answer: Row, installation?: string): Promise<number>;
-  /** Presses the n-th button of the first card, and answers the dialog it opens. */
-  press(n: number, answer: Row): Promise<void>;
+  /**
+   * Presses the n-th button of the first card, or of the one of a program's name, and answers the dialog it opens and
+   * the question for the JDownloader instance.
+   */
+  press(n: number, answer: Row, of?: { name: string; installation: string }): Promise<void>;
   /** @returns the stored rows */
   stored(): Row[];
 }
@@ -76,6 +77,7 @@ interface Cards {
  */
 function cards(rows: Row[] = []): Cards {
   let stored = structuredClone(rows);
+  let paired = 0;
   const host: DmHost = {
     readRows: () => Promise.resolve(structuredClone(stored)),
     updateRows: change => {
@@ -86,7 +88,7 @@ function cards(rows: Row[] = []): Cards {
     readState: () => Promise.resolve(undefined),
     test: () => Promise.resolve({ ok: true, version: "1" }),
     listJdDevices: () => Promise.resolve(structuredClone(INSTANCES)),
-    pairFreebox: () => Promise.resolve({ token: "app-token" }),
+    pairFreebox: () => Promise.resolve({ token: `app token ${++paired}` }),
     icon: type => `icon of ${type}`,
     iobHost: () => "iobhost",
   };
@@ -115,14 +117,24 @@ function cards(rows: Row[] = []): Cards {
     showConfirmation: () => Promise.resolve(true),
     openProgress: () => Promise.resolve({ update: () => Promise.resolve(), close: () => Promise.resolve() }),
   });
+  /**
+   * @param items a dialog
+   * @param installation a JDownloader instance
+   * @returns the answer that chooses it, undefined where the dialog does not offer it
+   */
+  const chosen = (items: Items, installation: string | undefined): Row | undefined => {
+    const [key] = Object.entries(items).find(([, i]) => i.options?.some(o => o.value === installation)) ?? [];
+    return key === undefined ? undefined : { [key]: installation };
+  };
   return {
     stored: () => stored,
     shown,
-    press: async (n, answer) => {
-      const [card] = await shown();
+    press: async (n, answer, of) => {
+      const at = of ? stored.findIndex(r => r.name === of.name) : 0;
+      const card = (await shown())[at];
       await card.actions[n].handler(
         card.id,
-        ctx(() => answer),
+        ctx(({ items }) => chosen(items, of?.installation) ?? answer),
       );
     },
     add: async (type, answer, installation) => {
@@ -130,10 +142,7 @@ function cards(rows: Row[] = []): Cards {
         () => ({ type }),
         () => answer,
         // a list without the instance leaves nothing to choose
-        items => {
-          const [key, pick] = Object.entries(items).find(([, i]) => i.options) ?? [];
-          return key && pick?.options?.some(o => o.value === installation) ? { [key]: installation } : undefined;
-        },
+        items => chosen(items, installation),
       ];
       let dialogs = 0;
       await dm.getInstanceInfo().actions[0]?.handler(
@@ -150,23 +159,84 @@ function cards(rows: Row[] = []): Cards {
 /** What a user fills in at any program — a program's dialog takes what it asks for. */
 const FILLED: Row = { username: "me@example.com", password: "pw", apiKey: "key", enabled: true };
 
-const target = (cfg: Partial<ProgramConfig>): ProgramConfig => ({
-  type: "qbittorrent",
-  name: "guard",
-  host: "",
-  port: 0,
-  https: false,
-  path: "",
-  username: "",
-  password: "",
-  apiKey: "",
-  device: "",
-  deviceId: "",
-  ...cfg,
-});
+/** The columns of a table that would set up programs: how a program is reached. */
+const REACHED = ["host", "port", "https", "path", "username", "password", "apiKey"];
+/** The parts of a dialog that ask nothing. */
+const NO_QUESTION = ["infoBox", "staticText", "header", "divider"];
 
-/** Every field of a stored program that says how it is reached. */
-const REACHED = ["host", "port", "https", "path", "username", "password", "apiKey"] as const;
+/**
+ * @param item a field of a dialog
+ * @param data what the dialog holds
+ * @returns whether the admin shows it then
+ */
+const isShown = (item: Items[string], data: Row): boolean =>
+  !(typeof item.hidden === "string"
+    ? (new Function("data", `return ${item.hidden}`) as (d: Row) => unknown)(data)
+    : item.hidden);
+
+/**
+ * @param items a program's dialog
+ * @returns every position of its choices and switches, all of them on or off together with each other one
+ */
+function waysOf(items: Items): Row[] {
+  let ways: Row[] = [{}];
+  for (const [key, item] of Object.entries(items)) {
+    const values: unknown[] = item.type === "checkbox" ? [false, true] : (item.options?.map(o => o.value) ?? []);
+    if (values.length) {
+      ways = ways.flatMap(way => values.map(value => ({ ...way, [key]: value })));
+    }
+  }
+  return ways;
+}
+
+/** The programs whose dialog reaches them through an account with their maker too. */
+const BY_ACCOUNT = CATALOG.filter(p => p.login === "account").map(p => dialogType({ type: p.type }));
+/** A second program beside a first one of the same type: what its card answers other than the first, and what comes of it. */
+interface Pair {
+  name: string;
+  /** Both are reached through an account. */
+  account?: true;
+  other: Row;
+  installation?: string;
+  taken: boolean;
+}
+const PAIRS: readonly Pair[] = [
+  { name: "the same address", other: {}, taken: false },
+  {
+    name: "the same address with another login",
+    other: { username: "you@example.com", password: "other", apiKey: "another key" },
+    taken: false,
+  },
+  { name: "the same host with another port", other: { port: "7777" }, taken: true },
+  { name: "another host", other: { host: "pc" }, taken: true },
+  { name: "the same account, the same installation", account: true, other: {}, taken: false },
+  { name: "the same account, another installation", account: true, other: {}, installation: "bbbb2222", taken: true },
+  {
+    name: "another account, the same installation",
+    account: true,
+    other: { username: "friend@example.com" },
+    taken: true,
+  },
+];
+
+/**
+ * @param type a program
+ * @returns the number of the button on its card that changes the program — told apart by what it does
+ */
+async function editButton(type: DialogType): Promise<number> {
+  const own = cards();
+  const answer: Row = { ...FILLED, name: "old", host: "nas" };
+  await own.add(type, answer);
+  const [card] = await own.shown();
+  for (const n of card?.actions.keys() ?? []) {
+    const one = cards(own.stored());
+    await one.press(n, { ...answer, name: "new" });
+    if (one.stored()[0]?.name === "new") {
+      return n;
+    }
+  }
+  return expect.fail(`no button on the card of ${type} changes it`);
+}
 
 describe("D-07 programs as device-manager cards, any number of them, twice only with another configuration", () => {
   it("shows every program as one card with its icon and its connection status, like yamaha", async () => {
@@ -199,7 +269,7 @@ describe("D-07 programs as device-manager cards, any number of them, twice only 
     // a table that holds something else is none of this rule
     const ofPrograms = page
       .filter(e => e.type === "table")
-      .filter(e => elements(e.items).some(c => (REACHED as readonly unknown[]).includes(c.attr)));
+      .filter(e => elements(e.items).some(c => (REACHED as unknown[]).includes(c.attr)));
     expect(ofPrograms).toEqual([]);
   });
 
@@ -225,32 +295,49 @@ describe("D-07 programs as device-manager cards, any number of them, twice only 
     }
   });
 
-  /**
-   * @param type a program's dialog
-   * @returns the fields that say how the program is reached and that some answer of its dialog stores
-   */
-  function storedFields(type: DialogType): string[] {
-    const row = (data: Row): Row => formToRow(type, formFromData(data, emptyForm(type)), "guard");
-    const ways: Row[] = (["local", "cloud"] as const).flatMap(mode =>
-      (["user", "key"] as const).flatMap(login => [true, false].map(needLogin => ({ mode, login, needLogin }))),
-    );
-    const now = emptyForm(type) as unknown as Row;
-    return REACHED.filter(field =>
-      ways.some(way => {
-        const other = typeof now[field] === "boolean" ? !now[field] : "7";
-        return !isDeepStrictEqual(row(way), row({ ...way, [field]: other }));
-      }),
-    );
-  }
-
-  for (const { type } of OFFERED) {
-    it(`asks in the dialog of ${type} only the fields of this program`, () => {
-      const items = (programForm(type, { takenKeys: [] }) as unknown as { items: Row }).items;
-      const own = storedFields(type);
-      need(own.length > 0, `${type} stores nothing its dialog asks`);
-      expect(REACHED.filter(field => field in items && !own.includes(field))).toEqual([]);
-    });
-  }
+  it.each(OFFERED)("asks in the dialog of $type only the fields of this program", async ({ type }) => {
+    const { items } = programForm(type, { takenKeys: [] }) as unknown as { items: Items };
+    // a card that is filled in throughout, so every field has something to change
+    const filled: Row = { ...FILLED, name: "mine", host: "nas", port: "7000", path: "/own", advanced: true };
+    const after = async (data: Row): Promise<unknown> => {
+      const own = cards();
+      await own.add(type, { ...filled, needLogin: true }, INSTANCES[0].id);
+      expect(own.stored(), `${type} added`).toHaveLength(1);
+      const edit = await editButton(type);
+      await own.press(edit, { ...filled, ...data }, { name: "mine", installation: INSTANCES[0].id });
+      return own.stored();
+    };
+    const does = new Set<string>();
+    const asked = new Set<string>();
+    for (const way of waysOf(items)) {
+      const data = { ...filled, ...way };
+      const now = await after(data);
+      const layout = (d: Row): boolean[] => Object.values(items).map(item => isShown(item, d));
+      for (const [field, item] of Object.entries(items)) {
+        if (NO_QUESTION.includes(item.type ?? "") || !isShown(item, data)) {
+          continue;
+        }
+        asked.add(field);
+        const old = data[field as keyof typeof data];
+        const other =
+          item.options?.find(o => o.value !== old)?.value ??
+          (item.type === "checkbox"
+            ? old !== true
+            : field === "username"
+              ? "you@example.com"
+              : field === "port"
+                ? "7"
+                : "x");
+        const changed = { ...data, [field]: other };
+        // it stores something else, or opens other fields
+        if (!isDeepStrictEqual(layout(data), layout(changed)) || !isDeepStrictEqual(now, await after(changed))) {
+          does.add(field);
+        }
+      }
+    }
+    need(asked.size > 0, `the dialog of ${type} asks nothing`);
+    expect([...asked].filter(field => !does.has(field))).toEqual([]);
+  });
 
   it("takes the same program any number of times, each with another configuration", async () => {
     for (const { type } of OFFERED) {
@@ -265,38 +352,41 @@ describe("D-07 programs as device-manager cards, any number of them, twice only 
     }
   });
 
-  it("takes no program twice with the same configuration", async () => {
-    for (const { type } of OFFERED) {
-      const own = cards();
-      await own.add(type, { ...FILLED, name: "first", host: "nas" }, INSTANCES[0].id);
-      await own.add(type, { ...FILLED, name: "second", host: "nas" }, INSTANCES[0].id);
-      expect(
-        own.stored().map(r => r.name),
-        type,
-      ).toEqual(["first"]);
-    }
-  });
-
-  it("takes no JDownloader instance of one My.JDownloader account twice, another instance and another account yes", async () => {
-    const own = cards();
-    const answer = (name: string, username = "me@example.com"): Row => ({ ...FILLED, name, username, mode: "cloud" });
-    await own.add("jdownloader", answer("cellar"), "aaaa1111");
-    await own.add("jdownloader", answer("cellar again"), "aaaa1111");
-    expect(own.stored().map(r => r.name)).toEqual(["cellar"]);
-    await own.add("jdownloader", answer("office"), "bbbb2222");
-    await own.add("jdownloader", answer("a friend's", "friend@example.com"), "aaaa1111");
-    expect(own.stored().map(r => r.name)).toEqual(["cellar", "office", "a friend's"]);
-  });
-
-  it("means by the same configuration the same address, or the same account with the same instance", () => {
-    const nas = target({ host: "nas", port: 8080 });
-    expect(sameProgram(nas, target({ host: "nas", port: 8080 }))).toBe(true);
-    expect(sameProgram(nas, target({ host: "pc", port: 8080 }))).toBe(false);
-    const cloud = (username: string, device: string): ProgramConfig =>
-      target({ type: "jdownloader-cloud", username, device });
-    const mine = cloud("me@example.com", "Cellar");
-    expect(sameProgram(mine, cloud("me@example.com", "Cellar"))).toBe(true);
-    expect(sameProgram(mine, cloud("me@example.com", "Office"))).toBe(false);
-    expect(sameProgram(mine, cloud("friend@example.com", "Cellar"))).toBe(false);
-  });
+  it.each(OFFERED)(
+    "takes $type a second time only at another address or with another account or installation",
+    async ({ type }) => {
+      const edit = await editButton(type);
+      for (const { name, account, other, installation = INSTANCES[0].id, taken } of PAIRS) {
+        if (account && !BY_ACCOUNT.includes(type)) {
+          continue;
+        }
+        const first: Row = {
+          ...FILLED,
+          name: "first",
+          host: "nas",
+          needLogin: true,
+          ...(account ? { mode: "cloud" } : {}),
+        };
+        const second: Row = { ...first, name: "second", ...other };
+        const names = (of: Cards): unknown[] => of.stored().map(r => r.name);
+        // added beside the first one
+        const adding = cards();
+        await adding.add(type, first, INSTANCES[0].id);
+        expect(names(adding), `${type} added`).toEqual(["first"]);
+        await adding.add(type, second, installation);
+        expect(names(adding), `${type}, added: ${name}`).toEqual(taken ? ["first", "second"] : ["first"]);
+        // or a second card changed to it
+        const editing = cards();
+        await editing.add(type, first, INSTANCES[0].id);
+        await editing.add(
+          type,
+          { ...first, name: "elsewhere", host: "cellar", username: "elsewhere@example.com" },
+          INSTANCES[0].id,
+        );
+        expect(names(editing), `${type}, at another address`).toEqual(["first", "elsewhere"]);
+        await editing.press(edit, second, { name: "elsewhere", installation });
+        expect(names(editing), `${type}, changed: ${name}`).toEqual(["first", taken ? "second" : "elsewhere"]);
+      }
+    },
+  );
 });

@@ -41,7 +41,7 @@ vi.mock("@iobroker/adapter-core", async () => {
 
 /** What this guard uses of the running adapter: its tree in memory, its events and timers, and its program store. */
 interface Running {
-  objects: Map<string, { type?: unknown }>;
+  objects: Map<string, { type?: unknown; native?: unknown }>;
   states: Map<string, { val: unknown }>;
   config: Record<string, unknown>;
   programs: ProgramStore;
@@ -57,7 +57,7 @@ const manifest = JSON.parse(readFileSync(join(process.cwd(), "io-package.json"),
 };
 
 /** The four values: last finished, when, last failed, when. */
-const LAST = ["finished", "finishedTime", "failed", "failedTime"];
+const LAST = ["finished", "finishedTime", "failed", "failedTime"] as const;
 
 /** Lets everything under way end. */
 const settle = async (): Promise<void> => {
@@ -66,7 +66,7 @@ const settle = async (): Promise<void> => {
   }
 };
 
-const item = (name: string, status: Status): DownloadItem => ({
+const item = (name: string, status: Status, finishedMs: number | null = null): DownloadItem => ({
   key: name,
   name,
   status,
@@ -74,17 +74,33 @@ const item = (name: string, status: Status): DownloadItem => ({
   doneBytes: 1,
   speedBps: 0,
   etaSeconds: null,
-  finishedMs: null,
+  finishedMs,
   error: "",
 });
 
+/** The clock at the start of this guard; it stands still but where a step moves it on. */
+const START = Date.UTC(2026, 0, 1);
+const HOUR = 3_600_000;
+
+/** One program after its two downloads ended: what is to stand in `last`, and what stands there. */
+interface Ended {
+  type: string;
+  /** The name of the download that finished, when, the name of the one that failed, when. */
+  due: Record<(typeof LAST)[number], ioBroker.StateValue>;
+  /** Every state of the instance then. */
+  states: Map<string, unknown>;
+}
+
 /**
- * Starts the adapter with every program of the catalog: at each of them one download finishes and one fails.
+ * Starts the adapter with every program of the catalog, each with two loading downloads. One program after the other, one
+ * of them finishes and an hour later the other one fails.
  *
- * @returns the adapter afterwards
+ * @returns the adapter, and each program's step
  */
-async function ended(): Promise<Running> {
-  const now: { good: Status; bad: Status } = { good: "downloading", bad: "downloading" };
+async function ended(): Promise<{ a: Running; steps: Ended[] }> {
+  const lists = new Map<string, DownloadItem[]>(
+    CATALOG.map(({ type }) => [type, [item(`good of ${type}`, "downloading"), item(`bad of ${type}`, "downloading")]]),
+  );
   const a = new DownloadManagerAdapter({}, type => ({
     type,
     needs: [],
@@ -95,7 +111,7 @@ async function ended(): Promise<Running> {
       poll: () =>
         Promise.resolve({
           status: { version: "1", paused: false, downloadBps: 0 },
-          items: [item(`good of ${type}`, now.good), item(`bad of ${type}`, now.bad)],
+          items: structuredClone(lists.get(type) ?? []),
           complete: true,
         }),
       command: () => Promise.resolve(),
@@ -110,29 +126,49 @@ async function ended(): Promise<Running> {
   await a.programs.write(CATALOG.map(({ type }) => ({ id: `${type}-nas`, type, name: type, host: type, idScheme: 3 })));
   await a.emit("ready");
   await settle();
-  // the first query may come only after the first interval
-  a.runTimers();
-  await settle();
-  Object.assign(now, { good: "completed", bad: "failed" });
-  for (let asked = 0; asked < 3; asked++) {
+  const ask = async (): Promise<void> => {
     a.runTimers();
     await settle();
+  };
+  // the first query may come only after the first interval
+  await ask();
+  const steps: Ended[] = [];
+  for (const [n, { type }] of CATALOG.entries()) {
+    const finished = START + (3 * n + 1) * HOUR;
+    vi.setSystemTime(finished);
+    const good = item(`good of ${type}`, "completed", finished);
+    lists.set(type, [good, item(`bad of ${type}`, "downloading")]);
+    await ask();
+    const failed = finished + HOUR;
+    vi.setSystemTime(failed);
+    lists.set(type, [good, item(`bad of ${type}`, "failed")]);
+    await ask();
+    // a value that only tells the time of the last query has moved on by now
+    vi.setSystemTime(failed + HOUR / 2);
+    await ask();
+    const due = { finished: good.name, finishedTime: finished, failed: `bad of ${type}`, failedTime: failed };
+    steps.push({ type, due, states: new Map([...a.states].map(([id, s]) => [id, s.val])) });
   }
-  return a;
+  return { a, steps };
 }
 
 describe("D-09 the last values stand in the channel last", () => {
   let a: Running;
+  let steps: Ended[];
   /** Below what the channel stands: every program's device. */
   let devices: string[];
 
   beforeAll(async () => {
     folder.at = mkdtempSync(join(tmpdir(), "dl-manager-d09-"));
-    a = await ended();
+    vi.useFakeTimers({ toFake: ["Date"], now: START });
+    ({ a, steps } = await ended());
     devices = [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
     need(devices.length === CATALOG.length, `${devices.length} devices for ${CATALOG.length} programs`);
   });
-  afterAll(() => rmSync(folder.at, { recursive: true, force: true }));
+  afterAll(() => {
+    vi.useRealTimers();
+    rmSync(folder.at, { recursive: true, force: true });
+  });
 
   /** @param base what the channel stands below */
   const hasLast = (base: string): void => {
@@ -150,11 +186,40 @@ describe("D-09 the last values stand in the channel last", () => {
     hasLast("dl-manager.0.summary");
   });
 
-  it("writes the values there, below every program and below the summary", () => {
-    for (const base of [...devices, "dl-manager.0.summary"]) {
-      for (const id of LAST) {
-        expect(a.states.get(`${base}.last.${id}`)?.val ?? null, `${base} ${id}`).not.toBeNull();
-      }
+  /**
+   * @param states every state of the instance
+   * @param base what the channel stands below
+   * @returns the four values that stand there
+   */
+  const last = (states: Map<string, unknown>, base: string): unknown =>
+    Object.fromEntries(LAST.map(id => [id, states.get(`${base}.last.${id}`)]));
+
+  it("writes the name and the time of the last finished and the last failed one there, below every program", () => {
+    for (const { type, due, states } of steps) {
+      expect(last(states, `dl-manager.0.${type}-nas`), type).toEqual(due);
+    }
+  });
+
+  it("writes them there below the summary, whichever program they are of", () => {
+    for (const { type, due, states } of steps) {
+      expect(last(states, "dl-manager.0.summary"), type).toEqual(due);
+    }
+  });
+
+  it("writes none of them outside of it", () => {
+    // the downloads themselves carry their name and their time in their own channels
+    const downloads = [...a.objects]
+      .filter(([, o]) => (o.native as { key?: unknown } | undefined)?.key)
+      .map(([id]) => id);
+    need(downloads.length > 0, "no program shows a download");
+    for (const { type, due, states } of steps) {
+      const beside = [...states].filter(
+        ([id, val]) =>
+          !/\.last\.[^.]+$/.test(id) &&
+          !downloads.some(channel => id.startsWith(`${channel}.`)) &&
+          Object.values(due).includes(val as ioBroker.StateValue),
+      );
+      expect(beside, type).toEqual([]);
     }
   });
 });

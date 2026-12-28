@@ -30,11 +30,11 @@ vi.mock("@iobroker/adapter-core", () => ({
 }));
 
 /** The stand-in clients below, filled in once their classes exist — a mock stands above every class of the file. */
-const clients = vi.hoisted(() => new Map<string, new () => object>());
-const standIn = vi.hoisted(() => (name: string): new () => object => {
+const clients = vi.hoisted(() => new Map<string, new (...args: unknown[]) => object>());
+const standIn = vi.hoisted(() => (name: string): new (...args: unknown[]) => object => {
   return class {
-    constructor() {
-      return new (clients.get(name)!)();
+    constructor(...args: unknown[]) {
+      return new (clients.get(name)!)(...args);
     }
   };
 });
@@ -68,6 +68,16 @@ vi.mock("../lib/programs/hadouken/client", mocked("HkClient"));
 vi.mock("../lib/programs/downloadstation/client", mocked("DsClient"));
 vi.mock("../lib/programs/nzbvortex/client", mocked("NvClient"));
 vi.mock("../lib/programs/freebox/client", mocked("FbxClient"));
+// nothing else answers: a program without a stand-in here loads nothing
+vi.mock("../lib/core/http", async original => {
+  const real = await original<{ HttpClient: new (...args: unknown[]) => object }>();
+  class HttpClient extends real.HttpClient {
+    request(): Promise<never> {
+      return Promise.reject(new Error("no network in a guard"));
+    }
+  }
+  return { ...real, HttpClient };
+});
 
 /** The object and state store of an instance, in memory — this guard's own copy (a guard imports no test code). */
 class Memory implements ManagerAdapter {
@@ -127,23 +137,34 @@ class Memory implements ManagerAdapter {
   }
 }
 
-// The programs while they load: each class answers as its program's client does, with one download the program is
-// loading itself. A program without an answer here shows none, so a new one shows here first that it loads.
+// The programs while they load: each class answers as its program's client does, with one download, and carries the
+// name of the software it stands for. Whoever tells how much of the download it has is the one that loads it.
 
 const SIZE = 1_000_000_000;
 const RATE = 2_000_000;
-/** How much the program has loaded by now. */
-let loaded = 0;
+/** The software that told of its download while the type under test ran. */
+const loadedBy = new Set<string>();
 const answer = <T>(v: T): Promise<T> => Promise.resolve(v);
 
 /** What every stand-in has beside its program's answers. */
-class Client {
+abstract class Client {
+  /** The software this class stands for, named as the adapter names the program. */
+  protected abstract readonly software: string;
+
+  /** @returns the bytes this software has loaded of its download */
+  protected loaded(): number {
+    loadedBy.add(this.software);
+    return SIZE / 8;
+  }
+
   reset(): void {}
   close(): void {}
 }
 
 /** JDownloader, over either transport. */
 class JdTransport extends Client {
+  protected readonly software = "jdownloader";
+
   call(path: string): Promise<unknown> {
     const running = { enabled: true, running: true };
     const answers: Record<string, unknown> = {
@@ -154,7 +175,7 @@ class JdTransport extends Client {
         { uuid: 2, packageUUID: 1, name: "1", ...running, advancedStatus: { PluginProgress: { id: "DOWNLOAD" } } },
       ],
       "/downloadsV2/queryPackages": [
-        { uuid: 1, name: "1", ...running, bytesTotal: SIZE, bytesLoaded: loaded, speed: RATE },
+        { uuid: 1, name: "1", ...running, bytesTotal: SIZE, bytesLoaded: this.loaded(), speed: RATE },
       ],
     };
     // its event channel stays silent
@@ -164,19 +185,27 @@ class JdTransport extends Client {
 
 /** qBittorrent. */
 class QbClient extends Client {
+  protected readonly software = "qbittorrent";
   needsLogin = false;
 
   get(): Promise<{ text: string; json: () => unknown }> {
-    const torrents = { 1: { name: "1", state: "downloading", size: SIZE, completed: loaded, dlspeed: RATE } };
+    const torrents = { 1: { name: "1", state: "downloading", size: SIZE, completed: this.loaded(), dlspeed: RATE } };
     return answer({ text: "v5.3.1", json: () => ({ full_update: true, rid: 1, torrents, server_state: {} }) });
   }
 }
 
-/** Transmission and Vuze. */
+/** Transmission — and Vuze, whose Web Remote speaks Transmission's protocol; only the type Vuze reaches a Vuze. */
 class TrClient extends Client {
+  protected readonly software: string;
+
+  constructor(cfg: unknown) {
+    super();
+    this.software = (cfg as { type: string }).type === "vuze" ? "vuze" : "transmission";
+  }
+
   call(method: string): Promise<Record<string, unknown>> {
-    const bytes = { size_when_done: SIZE, left_until_done: SIZE - loaded, rate_download: RATE };
-    const progress = { percent_done: loaded / SIZE, metadata_percent_complete: 1 };
+    const bytes = { size_when_done: SIZE, left_until_done: SIZE - this.loaded(), rate_download: RATE };
+    const progress = { percent_done: this.loaded() / SIZE, metadata_percent_complete: 1 };
     const torrent = { hash_string: "1", name: "1", status: 4, error: 0, error_string: "", ...bytes, ...progress };
     const session = { version: "4.1.5 (abc)", az_version: "5.7.6.0", download_dir: "" };
     return answer(method === "torrent_get" ? { torrents: [torrent] } : session);
@@ -185,11 +214,18 @@ class TrClient extends Client {
 
 /** Deluge. */
 class DlClient extends Client {
+  protected readonly software = "deluge";
   readonly version = "2.2.0";
 
   call(method: string): Promise<unknown> {
-    const bytes = { total_wanted: SIZE, total_done: loaded, download_payload_rate: RATE };
-    const torrent = { name: "1", state: "Downloading", progress: (100 * loaded) / SIZE, message: "OK", ...bytes };
+    const bytes = { total_wanted: SIZE, total_done: this.loaded(), download_payload_rate: RATE };
+    const torrent = {
+      name: "1",
+      state: "Downloading",
+      progress: (100 * this.loaded()) / SIZE,
+      message: "OK",
+      ...bytes,
+    };
     return answer(
       method === "web.update_ui"
         ? { connected: true, stats: {}, torrents: { 1: torrent } }
@@ -202,11 +238,18 @@ class DlClient extends Client {
 
 /** SABnzbd. */
 class SabClient extends Client {
+  protected readonly software = "sabnzbd";
   readonly apiKey = "key";
 
   call({ mode }: Record<string, string>): Promise<Record<string, unknown>> {
     const mib = (v: number): string => String(v / 1024 / 1024);
-    const slot = { nzo_id: "1", filename: "1", status: "Downloading", mb: mib(SIZE), mbleft: mib(SIZE - loaded) };
+    const slot = {
+      nzo_id: "1",
+      filename: "1",
+      status: "Downloading",
+      mb: mib(SIZE),
+      mbleft: mib(SIZE - this.loaded()),
+    };
     return answer(
       mode === "queue"
         ? { queue: { version: "5.2.0", paused: false, slots: [slot] } }
@@ -217,9 +260,11 @@ class SabClient extends Client {
 
 /** NZBGet. */
 class NzbClient extends Client {
+  protected readonly software = "nzbget";
+
   call(method: string): Promise<unknown> {
     const hi = { FileSizeHi: 0, RemainingSizeHi: 0, PausedSizeHi: 0 };
-    const bytes = { ...hi, FileSizeLo: SIZE, RemainingSizeLo: SIZE - loaded, PausedSizeLo: 0 };
+    const bytes = { ...hi, FileSizeLo: SIZE, RemainingSizeLo: SIZE - this.loaded(), PausedSizeLo: 0 };
     const answers: Record<string, unknown> = {
       version: "26.3",
       status: { DownloadPaused: false, DownloadRate: RATE },
@@ -232,12 +277,14 @@ class NzbClient extends Client {
 
 /** pyLoad. */
 class PyClient extends Client {
+  protected readonly software = "pyload";
+
   get(fn: string): Promise<unknown> {
     const answers: Record<string, unknown> = {
       get_server_version: "0.5.0b3.dev102",
       status_server: { pause: false, speed: RATE },
       get_queue_data: [{ pid: 1, name: "1", links: [{ fid: 2, status: 12, size: SIZE, error: "" }] }],
-      status_downloads: [{ fid: 2, bleft: SIZE - loaded, speed: RATE }],
+      status_downloads: [{ fid: 2, bleft: SIZE - this.loaded(), speed: RATE }],
     };
     return answer(answers[fn] ?? 1);
   }
@@ -245,8 +292,10 @@ class PyClient extends Client {
 
 /** aria2. */
 class AriaClient extends Client {
+  protected readonly software = "aria2";
+
   multicall(): Promise<unknown[]> {
-    const bytes = { totalLength: String(SIZE), completedLength: String(loaded), downloadSpeed: String(RATE) };
+    const bytes = { totalLength: String(SIZE), completedLength: String(this.loaded()), downloadSpeed: String(RATE) };
     const active = [{ gid: "1", status: "active", bittorrent: { info: { name: "1" } }, ...bytes }];
     return answer([{ version: "1.37.0" }, active, [], [], {}, {}]);
   }
@@ -254,9 +303,18 @@ class AriaClient extends Client {
 
 /** rqbit. */
 class RqClient extends Client {
+  protected readonly software = "rqbit";
+
   get(path: string): Promise<unknown> {
     const live = { download_speed: { mbps: RATE / 1024 / 1024 }, upload_speed: { mbps: 0 } };
-    const stats = { state: "live", finished: false, total_bytes: SIZE, progress_bytes: loaded, error: null, live };
+    const stats = {
+      state: "live",
+      finished: false,
+      total_bytes: SIZE,
+      progress_bytes: this.loaded(),
+      error: null,
+      live,
+    };
     return answer(
       path === "/"
         ? { version: "9.1.0" }
@@ -273,20 +331,24 @@ class RqClient extends Client {
 
 /** rTorrent. */
 class RtClient extends Client {
+  protected readonly software = "rtorrent";
+
   call(method: string): Promise<unknown> {
     return answer(method === "system.client_version" ? "0.16.31" : 0);
   }
 
   multicall(): Promise<unknown[]> {
-    const row = ["1", "1", 1, 1, 1, 0, 0, 0, SIZE, loaded, RATE, 0, 0, 0, 0, "", "", 0, 0, ""];
+    const row = ["1", "1", 1, 1, 1, 0, 0, 0, SIZE, this.loaded(), RATE, 0, 0, 0, 0, "", "", 0, 0, ""];
     return answer([0, 0, 0, 0, [row]]);
   }
 }
 
 /** Tribler. */
 class TblClient extends Client {
+  protected readonly software = "tribler";
+
   send(_method: string, path: string): Promise<unknown> {
-    const bytes = { progress: loaded / SIZE, size: SIZE, speed_down: RATE };
+    const bytes = { progress: this.loaded() / SIZE, size: SIZE, speed_down: RATE };
     const answers: Record<string, unknown> = {
       "/api/versioning/versions/current": { version: "8.4.3" },
       "/api/settings": { settings: {} },
@@ -296,8 +358,11 @@ class TblClient extends Client {
   }
 }
 
-/** @returns the row µTorrent and Hadouken list the download with */
-function webUiRow(): unknown[] {
+/**
+ * @param loaded the bytes the software has loaded
+ * @returns the row µTorrent and Hadouken list the download with
+ */
+function webUiRow(loaded: number): unknown[] {
   const row: unknown[] = Array.from({ length: 30 }, () => 0);
   row.splice(0, 5, "1", 129, "1", SIZE, (1000 * loaded) / SIZE);
   row[9] = RATE;
@@ -307,42 +372,50 @@ function webUiRow(): unknown[] {
 
 /** µTorrent. */
 class UtClient extends Client {
+  protected readonly software = "utorrent";
+
   tryCall(): Promise<Record<string, unknown>> {
     return answer({ version: { major_version: 3, minor_version: 5, tiny_version: 5 }, build: 46348 });
   }
 
   call(query: string): Promise<Record<string, unknown>> {
-    return answer(query === "list=1" ? { build: 46348, torrents: [webUiRow()] } : { settings: [] });
+    return answer(query === "list=1" ? { build: 46348, torrents: [webUiRow(this.loaded())] } : { settings: [] });
   }
 }
 
 /** Hadouken. */
 class HkClient extends Client {
+  protected readonly software = "hadouken";
+
   call(method: string): Promise<unknown> {
     const answers: Record<string, unknown> = {
       "core.getSystemInfo": { versions: { hadouken: "5.2.0" } },
       "webui.getSettings": { settings: [] },
       "webui.getProperties": { props: [{ auto_managed: true }] },
     };
-    return answer(answers[method] ?? { torrents: [webUiRow()] });
+    return answer(answers[method] ?? { torrents: [webUiRow(this.loaded())] });
   }
 }
 
 /** Download Station. */
 class DsClient extends Client {
+  protected readonly software = "downloadstation";
+
   call(api: string, method: string): Promise<unknown> {
     if (api === "SYNO.DownloadStation.Info") {
       return answer(method === "getinfo" ? { version_string: "4.1.2-5012", is_manager: true } : { bt_max_upload: 0 });
     }
-    const additional = { transfer: { size_downloaded: loaded, speed_download: RATE } };
+    const additional = { transfer: { size_downloaded: this.loaded(), speed_download: RATE } };
     return answer({ tasks: [{ id: "1", title: "1", type: "bt", size: SIZE, status: "downloading", additional }] });
   }
 }
 
 /** NZBVortex. */
 class NvClient extends Client {
+  protected readonly software = "nzbvortex";
+
   get(resource: string): Promise<Record<string, unknown>> {
-    const bytes = { totalDownloadSize: SIZE, downloadedSize: loaded, transferedSpeed: RATE };
+    const bytes = { totalDownloadSize: SIZE, downloadedSize: this.loaded(), transferedSpeed: RATE };
     const answers: Record<string, Record<string, unknown>> = {
       "app/appversion": { appversion: "3.5.0" },
       speedlimit: { speedlimit_enabled: false },
@@ -353,12 +426,14 @@ class NvClient extends Client {
 
 /** The Freebox. */
 class FbxClient extends Client {
+  protected readonly software = "freebox";
+
   apiVersion(): Promise<Record<string, unknown>> {
     return answer({ api_version: "16.0" });
   }
 
   call(_method: string, resource: string): Promise<unknown> {
-    const bytes = { size: SIZE, rx_pct: (10_000 * loaded) / SIZE, rx_bytes: loaded, rx_rate: RATE };
+    const bytes = { size: SIZE, rx_pct: (10_000 * this.loaded()) / SIZE, rx_bytes: this.loaded(), rx_rate: RATE };
     return answer(
       resource === "downloads/config/"
         ? { throttling: { normal: { rx_rate: 0, tx_rate: 0 } } }
@@ -374,8 +449,8 @@ for (const [name, client] of Object.entries({
   clients.set(name, client);
 }
 
-/** One of each kind that only hands downloads on, as a hand-edited file could name it. */
-const HANDS_ON = ["a-program-that-hands-on", "a-setting-that-hands-on"];
+/** What only hands downloads on, a program of its own or a setting, as a stored file could name it. */
+const HANDS_ON = ["flood", "pneumatic", "blackhole", "a-program-that-hands-on", "a-setting-that-hands-on"];
 
 /** Lets everything under way end. */
 const settle = async (): Promise<void> => {
@@ -384,16 +459,26 @@ const settle = async (): Promise<void> => {
   }
 };
 
+/** What one type did in the adapter. */
+interface Run {
+  /** The devices in the tree. */
+  devices: string[];
+  /** The software that loaded. */
+  loadedBy: string[];
+  /** Whether that is the program the user chose, and nothing else. */
+  itself: boolean;
+}
+
 /**
- * Sets a program up in the adapter's manager and asks it several times, while it goes on loading.
+ * Sets a type up in the adapter's manager and asks it twice.
  *
- * @param type the program
- * @returns the devices in the tree, and whether the program loads its download itself: it tells a speed,
- *   or how much is there or how far it is changes meanwhile
+ * @param type the type
+ * @returns what it did
  */
-async function run(type: string): Promise<{ devices: string[]; loads: boolean }> {
+async function run(type: string): Promise<Run> {
   const a = new Memory();
   const planned: (() => void)[] = [];
+  loadedBy.clear();
   const manager = new ProgramManager(
     {
       adapter: a,
@@ -408,26 +493,24 @@ async function run(type: string): Promise<{ devices: string[]; loads: boolean }>
     },
     { intervalMs: 10_000, scope: "all", limit: 0 },
   );
-  const told = { speed: new Set<number>(), downloaded: new Set<number>(), progress: new Set<number>() };
-  loaded = SIZE / 8;
   await manager.start([{ id: `${type}-nas`, type, name: type, host: "nas" }]);
   await settle();
-  for (let asked = 2; asked <= 6; asked++) {
-    loaded = (asked * SIZE) / 8;
-    for (const poll of planned.splice(0)) {
-      poll();
-    }
-    await settle();
-    for (const [id, value] of a.states) {
-      const what = id.slice(id.lastIndexOf(".") + 1);
-      if (id.includes(".downloads.") && what in told && typeof value === "number") {
-        told[what as keyof typeof told].add(value);
-      }
-    }
+  // the first query may come only after the first interval
+  for (const poll of planned.splice(0)) {
+    poll();
   }
+  await settle();
   const devices = [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
-  const loads = [...told.speed].some(v => v > 0) || told.downloaded.size > 1 || told.progress.size > 1;
-  return { devices, loads };
+  const software = [...loadedBy];
+  return { devices, loadedBy: software, itself: software.length === 1 && software[0] === softwareOf(type) };
+}
+
+/**
+ * @param type a type
+ * @returns the software the user chose with it — a program reached through its maker's account is the same program
+ */
+function softwareOf(type: string): string {
+  return type.replace(/-cloud$/, "");
 }
 
 /** @returns every program type a choice in the admin stores */
@@ -442,23 +525,28 @@ function offered(): string[] {
 }
 
 describe("D-14 only download programs, nothing that only hands downloads on", () => {
-  it("offers in the admin only programs that load downloads themselves", async () => {
+  it("offers in the admin only programs that load the downloads themselves", async () => {
     const types = offered();
     need(types.length > 0, "the admin offers no program");
     for (const type of types) {
-      expect((await run(type)).loads, `${type} loads its download itself`).toBe(true);
+      expect((await run(type)).loadedBy, `the software that loads when the user chooses ${type}`).toEqual([
+        softwareOf(type),
+      ]);
     }
   });
 
-  it("gives a device only to programs that load downloads themselves", async () => {
-    let some = false;
+  it("gives no device to what only hands downloads on", async () => {
+    const ran = new Map<string, Run>();
     for (const type of [...CATALOG.map(p => p.type), ...HANDS_ON]) {
-      const { devices, loads } = await run(type);
-      some ||= loads;
-      if (!loads) {
-        expect(devices, type).toEqual([]);
-      }
+      ran.set(type, await run(type));
     }
-    need(some, "no program loads anything");
+    need(
+      [...ran.values()].some(r => r.itself && r.devices.length > 0),
+      "no program loads and has a device",
+    );
+    const handOn = [...ran].filter(([, r]) => !r.itself);
+    expect(Object.fromEntries(handOn.map(([type, r]) => [type, r.devices]))).toEqual(
+      Object.fromEntries(handOn.map(([type]) => [type, []])),
+    );
   });
 });

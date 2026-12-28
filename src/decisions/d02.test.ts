@@ -223,12 +223,16 @@ describe("D-02 all programs in one instance, every download a channel of single 
     }
   });
 
-  it("shows a download in typed single datapoints", async () => {
+  it("shows a download in typed single datapoints below its own channel", async () => {
     const all = await oneInstance();
     for (const { type } of CATALOG) {
       const came = await all.more(type);
+      const channel = channelOf(came);
+      expect(channel, `${type}: the channel of the download`).toBeDefined();
+      // nothing beside the channel counts: the datapoints of a download stand below its own one
+      const below = came.filter(([own, o]) => o.type === "state" && own.startsWith(`${channel}.`));
       for (const dp of ["status", "progress", "speed"]) {
-        const [id, obj] = came.find(([own, o]) => o.type === "state" && own.endsWith(`.${dp}`)) ?? [];
+        const [id, obj] = below.find(([own]) => own.endsWith(`.${dp}`)) ?? [];
         expect(id, `${type}: ${dp} of the download`).toBeDefined();
         // a single value: of the type the datapoint names
         const named = (obj as ioBroker.StateObject).common.type;

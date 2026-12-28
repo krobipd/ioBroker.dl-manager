@@ -138,6 +138,8 @@ const SIZE = 1_000_000_000;
 const RATE = 2_000_000;
 const UP = 500_000;
 const UPLOADED = 125_000_000;
+/** What is free on the disk — 50 GiB. */
+const FREE = 50 * 1024 ** 3;
 /** When the download was added and finished, in seconds since 1970. */
 const ADDED_S = 1_690_000_000;
 const FINISHED_S = 1_700_000_000;
@@ -158,6 +160,9 @@ const say = <T>(words: Record<Situation, T>): T => words[f.s];
  */
 const ifFailed = <T, U>(failed: T, fine: U): T | U => (f.s === "failed" ? failed : fine);
 const answer = <T>(v: T): Promise<T> => Promise.resolve(v);
+
+/** @returns what goes in and out of the whole program: what its one download does, a rate a download only keeps is none */
+const total = (): { down: number; up: number } => (f.s === "loading" ? { down: RATE, up: UP } : { down: 0, up: 0 });
 
 /** What every stand-in has beside its program's answers. */
 class Client {
@@ -181,7 +186,7 @@ class JdTransport extends Client {
       case "/jd/version":
         return answer(50000);
       case "/toolbar/getStatus":
-        return answer({ state: "RUNNING", speed: 0, limit: false });
+        return answer({ state: "RUNNING", speed: total().down, limit: false });
       case "/downloadcontroller/getCurrentState":
         return answer("RUNNING");
       case "/downloadsV2/queryLinks":
@@ -206,7 +211,9 @@ class QbClient extends Client {
     const times = { eta: f.eta, added_on: ADDED_S, completion_on: FINISHED_S };
     const bytes = { size: SIZE, completed: f.done, dlspeed: RATE, upspeed: UP, ratio: f.ratio };
     const torrents = { 1: { name: "1", state, ...bytes, ...times } };
-    return answer({ text: "", json: () => ({ full_update: true, rid: 1, torrents, server_state: {} }) });
+    const { down: dl_info_speed, up: up_info_speed } = total();
+    const server_state = { dl_info_speed, up_info_speed, free_space_on_disk: FREE };
+    return answer({ text: "", json: () => ({ full_update: true, rid: 1, torrents, server_state }) });
   }
 }
 
@@ -214,7 +221,11 @@ class QbClient extends Client {
 class TrClient extends Client {
   call(method: string): Promise<Record<string, unknown>> {
     if (method === "session_get") {
-      return answer({ version: "4.1.5 (abc)", az_version: "5.7.6.0", download_dir: "" });
+      const session = { version: "4.1.5 (abc)", az_version: "5.7.6.0", download_dir: "" };
+      return answer({ ...session, download_dir_free_space: FREE });
+    }
+    if (method === "session_stats") {
+      return answer({ download_speed: total().down, upload_speed: total().up });
     }
     const torrent = {
       hash_string: "1",
@@ -260,7 +271,8 @@ class DlClient extends Client {
       completed_time: FINISHED_S,
       message: ifFailed("Disk full", "OK"),
     };
-    return answer(method === "web.update_ui" ? { connected: true, stats: {}, torrents: { 1: torrent } } : false);
+    const stats = { download_rate: total().down, upload_rate: total().up, free_space: FREE };
+    return answer(method === "web.update_ui" ? { connected: true, stats, torrents: { 1: torrent } } : false);
   }
 }
 
@@ -275,7 +287,8 @@ class SabClient extends Client {
     const own = { nzo_id: "1", filename: "1", name: "1", status, time_added: ADDED_S };
     if (mode === "queue") {
       const slots = past ? [] : [{ ...own, mb: mib(SIZE), mbleft: mib(f.left) }];
-      return answer({ queue: { version: "5.2.0", paused: false, slots } });
+      const whole = { kbpersec: String(total().down / 1024), diskspace1: "50.00" };
+      return answer({ queue: { version: "5.2.0", paused: false, slots, ...whole } });
     }
     const old = { bytes: SIZE, downloaded: f.done, completed: FINISHED_S, fail_message: ifFailed("Disk full", "") };
     return answer({ history: { slots: past ? [{ ...own, ...old }] : [], last_history_update: 1 } });
@@ -307,7 +320,12 @@ class NzbClient extends Client {
       case "version":
         return answer("26.3");
       case "status":
-        return answer({ DownloadPaused: false, DownloadRate: 0 });
+        return answer({
+          DownloadPaused: false,
+          DownloadRate: total().down,
+          FreeDiskSpaceHi: 12,
+          FreeDiskSpaceLo: 2 ** 31,
+        });
       case "listgroups":
         return answer(past ? [] : [group]);
       case "history":
@@ -328,11 +346,13 @@ class PyClient extends Client {
       case "get_server_version":
         return answer("0.5.0b3.dev102");
       case "status_server":
-        return answer({ pause: false, speed: 0 });
+        return answer({ pause: false, speed: total().down });
       case "get_queue_data":
         return answer([{ pid: 1, name: "1", links }]);
       case "status_downloads":
         return answer(f.s === "loading" ? [{ fid: 11, bleft: f.left, speed: RATE, eta: f.eta }] : []);
+      case "free_space":
+        return answer(FREE);
     }
     return answer(1);
   }
@@ -354,7 +374,8 @@ class AriaClient extends Client {
       errorMessage: "Disk full",
     };
     const of = (status: string): unknown[] => (entry.status === status ? [entry] : []);
-    return answer([{ version: "1.37.0" }, of("active"), of("paused"), of("error"), {}, {}]);
+    const stat = { downloadSpeed: String(total().down), uploadSpeed: String(total().up) };
+    return answer([{ version: "1.37.0" }, of("active"), of("paused"), of("error"), stat, {}]);
   }
 }
 
@@ -366,7 +387,7 @@ class RqClient extends Client {
       return answer({ version: "9.1.0" });
     }
     if (path === "/stats") {
-      return answer({ download_speed: speed(0), upload_speed: speed(0) });
+      return answer({ download_speed: speed(total().down), upload_speed: speed(total().up) });
     }
     const state = say({ loading: "live", stopped: "paused", finished: "paused", failed: "error" });
     const time_remaining = { duration: { secs: f.eta } };
@@ -396,7 +417,13 @@ class RtClient extends Client {
     const flags = [on, 1, on, f.left ? 0 : 1, 0, 0];
     const bytes = [SIZE, f.done, RATE, UP, UPLOADED, Math.round(f.ratio * 1000), 0];
     const message = ifFailed("Disk full", "Tracker: [Timed out]");
-    return answer([0, 0, 0, 0, [["1", "1", ...flags, ...bytes, message, "", ADDED_S, FINISHED_S, ""]]]);
+    return answer([
+      total().down,
+      total().up,
+      0,
+      0,
+      [["1", "1", ...flags, ...bytes, message, "", ADDED_S, FINISHED_S, ""]],
+    ]);
   }
 }
 
@@ -407,7 +434,7 @@ class TblClient extends Client {
       return answer({ version: "8.4.3" });
     }
     if (path === "/api/settings") {
-      return answer({ settings: {} });
+      return answer({ settings: { libtorrent: { max_download_rate: 0, max_upload_rate: 0 } } });
     }
     const status = say({
       loading: "DOWNLOADING",
@@ -437,6 +464,12 @@ function webUiRow(bits: number): unknown[] {
   return row;
 }
 
+/** The settings µTorrent and Hadouken list: name, type, value. */
+const NO_LIMITS = [
+  ["max_dl_rate", 0, "0"],
+  ["max_ul_rate", 0, "0"],
+];
+
 /** µTorrent. */
 class UtClient extends Client {
   tryCall(): Promise<Record<string, unknown>> {
@@ -445,7 +478,7 @@ class UtClient extends Client {
 
   call(query: string): Promise<Record<string, unknown>> {
     const row = webUiRow(say({ loading: 129, stopped: 128, finished: 128, failed: 144 }));
-    return answer(query === "list=1" ? { build: 46348, torrents: [row] } : { settings: [] });
+    return answer(query === "list=1" ? { build: 46348, torrents: [row] } : { settings: NO_LIMITS });
   }
 }
 
@@ -456,7 +489,7 @@ class HkClient extends Client {
       case "core.getSystemInfo":
         return answer({ versions: { hadouken: "5.2.0" } });
       case "webui.getSettings":
-        return answer({ settings: [] });
+        return answer({ settings: NO_LIMITS });
       case "webui.getProperties":
         return answer({ props: [{ auto_managed: true }] });
     }
@@ -528,7 +561,7 @@ const INVENTED: ProgramEntry = {
     extras: [],
     poll: () =>
       answer({
-        status: { version: "1", paused: false, downloadBps: 0 },
+        status: { version: "1", paused: false, downloadBps: total().down },
         items: [
           {
             key: "1",
@@ -653,13 +686,17 @@ describe("D-13 what the user reads is the same at every program", () => {
     const same = new Same();
     for (const situation of ["loading", "stopped", "finished", "failed"] as const) {
       for (const c of CASES) {
-        const { a, channel } = await open(c, situation);
+        const { a, device, channel } = await open(c, situation);
         same.check(c.name, `${situation}, whether the download is shown`, channel !== undefined);
         for (const [id, value] of a.states) {
-          if (id.startsWith(`${channel}.`)) {
-            const at = id.slice(`${channel}.`.length);
-            // the words of an error are the program's own; that there is one is not
-            same.check(c.name, `${situation}, ${at}`, at === "error" ? value !== "" : value);
+          const at = id.startsWith(`${channel}.`)
+            ? `downloads.*.${id.slice(`${channel}.`.length)}`
+            : id.startsWith(`${device}.`)
+              ? id.slice(device.length + 1)
+              : "version";
+          // the version is the program's own, and so are the words of an error; that there is one is not
+          if (at !== "version") {
+            same.check(c.name, `${situation}, ${at}`, /(^|\.)error$/.test(at) ? value !== "" : value);
           }
         }
       }
