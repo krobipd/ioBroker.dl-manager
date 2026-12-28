@@ -1,4 +1,5 @@
 import { RATIO_INFINITE, type DownloadItem, type ProgramSnapshot, type Status } from "../../core/model";
+import { totalRates } from "../../core/shown";
 import { loadingStatus, statusFrom } from "../../core/status";
 import { asRecord, asText, epochMs, nonNegative, num, round2, sizeOf } from "../../core/units";
 
@@ -160,15 +161,12 @@ export function toSnapshot(
       error: errorOf(d.error),
     });
   }
-  const sum = (pick: (i: DownloadItem) => number | null | undefined): number =>
-    items.reduce((total, i) => total + (pick(i) ?? 0), 0);
   return {
     status: {
       version,
       paused,
       // Tribler tells no session rate: the sum of its downloads
-      downloadBps: sum(i => i.speedBps),
-      uploadBps: sum(i => i.uploadBps),
+      ...totalRates(items),
       speedLimitBps: limitBps(settings, "max_download_rate"),
       uploadLimitBps: limitBps(settings, "max_upload_rate"),
     },

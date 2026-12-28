@@ -1,6 +1,7 @@
 import { idIn, recordIn } from "../../core/answer";
 import { ProtocolError } from "../../core/errors";
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
+import { totalRates } from "../../core/shown";
 import { loadingStatus, statusFrom, type Loading } from "../../core/status";
 import { asRecord, asText, epochMs, fromKiB, nonNegative, num, ratioOf, sizeOf } from "../../core/units";
 
@@ -190,15 +191,12 @@ export function toSnapshot(
       error: t.status === "error" ? asText(extra.error_detail) || String(num(extra.error_detail) ?? "") : "",
     };
   });
-  const sum = (pick: (i: DownloadItem) => number | null | undefined): number =>
-    items.reduce((total, i) => total + (pick(i) ?? 0), 0);
   return {
     status: {
       version,
       paused,
       // the list carries every task's rates — the same as SYNO.DownloadStation.Statistic, without a call of its own
-      downloadBps: sum(i => i.speedBps),
-      uploadBps: sum(i => i.uploadBps),
+      ...totalRates(items),
       uploadLimitBps: limitBps(config, uploadLimitFields(config), manager),
     },
     items,

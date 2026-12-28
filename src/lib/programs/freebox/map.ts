@@ -1,6 +1,7 @@
 import { idIn, recordIn } from "../../core/answer";
 import { ProtocolError } from "../../core/errors";
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
+import { totalRates } from "../../core/shown";
 import { loadingStatus, statusFrom, type Loading } from "../../core/status";
 import { asRecord, asText, epochMs, nonNegative, num, ratioOf, sizeOf } from "../../core/units";
 
@@ -209,8 +210,7 @@ export function toSnapshot(
       version,
       paused,
       // the sums of every task's rates, without a call to `downloads/stats` of its own
-      downloadBps: items.reduce((total, i) => total + (i.speedBps ?? 0), 0),
-      uploadBps: items.reduce((total, i) => total + (i.uploadBps ?? 0), 0),
+      ...totalRates(items),
       speedLimitBps: limits.down,
       uploadLimitBps: limits.up,
     },

@@ -42,6 +42,21 @@ export function shownItem(i: DownloadItem): DownloadItem {
 }
 
 /**
+ * The rates of a program that tells none for the whole: the sum of what its downloads show — never the last rate a
+ * program keeps beside a stopped or finished one.
+ *
+ * @param items the downloads as the program tells them
+ * @returns bytes per second down and up
+ */
+export function totalRates(items: readonly DownloadItem[]): { downloadBps: number; uploadBps: number } {
+  const shown = items.map(shownItem);
+  return {
+    downloadBps: shown.reduce((total, i) => total + (i.speedBps ?? 0), 0),
+    uploadBps: shown.reduce((total, i) => total + (i.uploadBps ?? 0), 0),
+  };
+}
+
+/**
  * @param snapshot a poll as the driver read it
  * @returns it with every download as every program shows it
  */

@@ -1,5 +1,5 @@
 import { STATUSES, type DownloadItem, type Status } from "./model";
-import { shownItem } from "./shown";
+import { shownItem, totalRates } from "./shown";
 
 /**
  * @param status its status
@@ -30,6 +30,14 @@ describe("what a download shows, whatever its program (D-13)", () => {
       speedBps: 0,
       uploadBps: 0,
     });
+  });
+
+  it("adds up for the whole program only what its downloads show, not the last rate of a stopped one", () => {
+    expect(totalRates([item("downloading"), item("paused"), item("seeding"), item("completed")])).toEqual({
+      downloadBps: 20,
+      uploadBps: 10,
+    });
+    expect(totalRates([])).toEqual({ downloadBps: 0, uploadBps: 0 });
   });
 
   it("has a time left only while it loads, a finish only once it is done", () => {

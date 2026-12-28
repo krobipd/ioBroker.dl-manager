@@ -171,6 +171,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: a script testing a connection gets the error as its answer when the test itself fails
 - Fixed: pausing a download that already stands or resuming one that already runs is no longer an error with some programs
 - Fixed: a status of a program that the adapter does not know shows as queued in every program instead of a guessed one
+- Fixed: the speed of a program no longer counts the last rate of a paused or finished download
 - Fixed: a download forced in NZBGet during its pause shows as downloading instead of paused
 - Fixed: a download removed before it finished no longer stays among the stopped downloads of aria2 or in the history of NZBGet
 - Fixed: NZBGet sizes no longer count repair files it holds back, and rTorrent labels set in ruTorrent show with their spaces and special characters

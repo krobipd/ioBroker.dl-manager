@@ -1,6 +1,7 @@
 import { idIn } from "../../core/answer";
 import { ProtocolError } from "../../core/errors";
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
+import { totalRates } from "../../core/shown";
 import { statusFrom } from "../../core/status";
 import { asText, fromKiB, nonNegative, num, sizeOf } from "../../core/units";
 
@@ -192,7 +193,7 @@ export function toSnapshot(
       version,
       paused,
       // the sum of every entry's rate in bytes per second, without a call to `app/downloadspeed` of its own
-      downloadBps: items.reduce((total, i) => total + (i.speedBps ?? 0), 0),
+      downloadBps: totalRates(items).downloadBps,
       speedLimitBps: limit,
     },
     items,

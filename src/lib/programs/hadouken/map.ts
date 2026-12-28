@@ -1,5 +1,6 @@
 import { ProtocolError } from "../../core/errors";
 import type { DownloadItem, ProgramSnapshot, Status } from "../../core/model";
+import { totalRates } from "../../core/shown";
 import { loadingStatus, statusFrom, type Loading } from "../../core/status";
 import { asText, epochMs, eta, nonNegative, num, round2, sizeOf } from "../../core/units";
 
@@ -221,15 +222,12 @@ export function toSnapshot(
       error: t.status & ERROR ? asText(r[AT.error]) : "",
     };
   });
-  const sum = (pick: (i: DownloadItem) => number | null | undefined): number =>
-    items.reduce((total, i) => total + (pick(i) ?? 0), 0);
   return {
     status: {
       version,
       paused,
       // the list carries every torrent's rates; Hadouken sends no totals
-      downloadBps: sum(i => i.speedBps),
-      uploadBps: sum(i => i.uploadBps),
+      ...totalRates(items),
       speedLimitBps: limitBps(settingOf(settings, "max_dl_rate")),
       uploadLimitBps: limitBps(settingOf(settings, "max_ul_rate")),
     },
