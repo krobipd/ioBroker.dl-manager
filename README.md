@@ -163,6 +163,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Changed: the deletion options also cover a datapoint another adapter such as telegram uses, and the log names each datapoint they keep
 - Fixed: a program whose move to its new object ID is interrupted or refused keeps its datapoints and recordings; the next start completes the move
 - Fixed: a password or API key typed into a program's dialog no longer appears in the log
+- Fixed: the password in a link you add no longer appears in the log when its user name is an email address
 - Fixed: with rqbit, rTorrent and Tribler, pausing all no longer stops halfway when a download ended meanwhile
 - Fixed: when the connection breaks off during pause all or resume all, the downloads already paused are resumed later
 - Fixed: a link added during a pause no longer keeps loading when the program was briefly unreachable

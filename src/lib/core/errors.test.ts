@@ -29,6 +29,19 @@ describe("redact", () => {
     expect(redact('{"token":"token:secret1"}')).toBe('{"token":"token:***"}');
   });
 
+  it("hides a login up to the last @ before the path: a mail address as the user, an @ in the password", () => {
+    expect(redact("added http://user@example.com:secret@host/x.zip")).toBe("added http://***@host/x.zip");
+    expect(redact("ftp://u:p@ss@host:21/x")).toBe("ftp://***@host:21/x");
+    expect(redact("http://a@b.c:one@h1/x http://d@e.f:two@h2/y")).toBe("http://***@h1/x http://***@h2/y");
+  });
+
+  it("leaves an @ behind the address alone, in the path, the query and the fragment", () => {
+    for (const rest of ["/a@b.zip", "?mail=a@b.c", "#a@b"]) {
+      expect(redact(`http://host${rest}`)).toBe(`http://host${rest}`);
+      expect(redact(`http://u:p@host${rest}`)).toBe(`http://***@host${rest}`);
+    }
+  });
+
   it("leaves ordinary text alone", () => {
     expect(redact("fetch failed (connect ECONNREFUSED 10.0.0.2:8080)")).toBe(
       "fetch failed (connect ECONNREFUSED 10.0.0.2:8080)",
