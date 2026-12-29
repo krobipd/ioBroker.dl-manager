@@ -58,7 +58,10 @@ Only when the switch **Also delete the files when removing** says so — on the 
 the card of a program that can delete files. Off (the default): `remove` takes the download off the program's list and
 the files stay on disk. On: the program also deletes what it loaded to disk for this download. Where a program cannot
 remove a download the way the switch says, that download has no `remove` until it can — Download Station, for example,
-always discards the data of an unfinished task, so with the switch off an unfinished task has no `remove`.
+discards the data of an unfinished task when it is removed, so with the switch off an unfinished task has no `remove`.
+Where it is not known what Download Station does with the files, `remove` is missing in both positions: while it finishes,
+extracts or checks a task, after a failed extraction, and for a fully loaded download that is paused — that one gets its
+`remove` as soon as you resume it.
 
 ## A finished download stays in the object tree
 

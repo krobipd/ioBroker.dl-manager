@@ -3,28 +3,55 @@ import { recordIn, recordsIn } from "../../core/answer";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError, RefusedError } from "../../core/errors";
 import type { Capability, Command, DriverDeps, ProgramConfig, ProgramDriver, ProgramSnapshot } from "../../core/model";
-import { toKiB } from "../../core/units";
+import { asRecord, asText, nonNegative, toKiB } from "../../core/units";
 import { DsClient, perId } from "./client";
 import { infoOf, isRunning, rawStatus, taskOf, toSnapshot, uploadLimitFields, type DsTask } from "./map";
 
 /** How many polls after a pause a task that runs again is paused once more instead of counting as started. */
 const WATCH_POLLS = 2;
+/** Raw states whose files Download Station keeps on removal: the cmeans spec's `finished` filter. */
+const KEPT: ReadonlySet<string> = new Set(["finished", "seeding"]);
+/** Raw states of an unfinished task, whose data Download Station discards on removal (cmeans spec `delete_download`). */
+const DISCARDED: ReadonlySet<string> = new Set([
+  "waiting",
+  "downloading",
+  "downloading:idle",
+  "downloading:metadata",
+  "paused",
+  "filehosting_waiting",
+  "error",
+]);
+
 /**
- * Raw states of a task that has every byte: the cmeans spec's `finished` filter (`finished`, `seeding`) and a paused
- * task that has every byte (`paused:done`) — Download Station keeps their files on removal.
+ * What a removal does with the files. No source says it for a task that finishes, extracts or checks its hashes, for a
+ * paused one with every byte (or whose byte count is missing), for one whose extraction failed after the download, nor
+ * for a state the adapter does not know (cmeans/mcp-synology cd9b9c7, Synology's Web API guide; 2026-12-29).
+ *
+ * @param t one task
+ * @returns what becomes of its files, or undefined where no source says it
  */
-const FINISHED: ReadonlySet<string> = new Set(["finished", "seeding", "paused:done"]);
+function filesOnRemoval(t: DsTask): "kept" | "discarded" | undefined {
+  const raw = rawStatus(t);
+  const loaded = nonNegative(asRecord(asRecord(t.row.additional).transfer).size_downloaded);
+  const detail = asText(asRecord(t.row.status_extra).error_detail);
+  if ((raw === "paused" && loaded === null) || (raw === "error" && detail.startsWith("extract_failed"))) {
+    return undefined;
+  }
+  return KEPT.has(raw) ? "kept" : DISCARDED.has(raw) ? "discarded" : undefined;
+}
 
 /**
  * Synology Download Station over the v1 Web API (`SYNO.DownloadStation.Task`, `.Info`) — every call of it has a live
  * answer behind it (cmeans/mcp-synology, DSM 7.2.2). Download Station has no pause for everything: the adapter makes it
  * from the pause per task. A pause on a task that is still starting can come undone — DSM answers ok and the task loads
  * again, mostly within a second; a second pause held in all 69 cases measured (cmeans spec, #243, DSM 7.1–7.4.1). So a
- * task the adapter paused that runs again within the next two polls is paused once more. Download Station adds a link running and names no task (`create` answers success alone): while the pause
- * holds, the next poll pauses the new running tasks. Remove takes a task out of the list with `force_complete=false` —
- * Download Station never deletes a finished task's files; an unfinished one's partial data it discards itself
- * (cmeans spec, DSM 7.1 and 7.2.2), so it keeps the files of a finished task only and deletes those of an unfinished one
- * only (core decision D-04).
+ * task the adapter paused that runs again within the next two polls is paused once more. Download Station adds a link
+ * running and names no task (`create` answers success alone): while the pause holds, the next poll pauses the new
+ * running tasks. Remove takes a task out of the list with `force_complete=false`: Download Station keeps a finished
+ * task's files and discards an unfinished one's partial data (cmeans spec; measured on HTTP tasks only, loading on DSM
+ * 7.1 to 7.4.1, paused on 7.1 and 7.2.2; with `force_complete` it depends on the source, cmeans #128 and #208). So a
+ * removal is offered only where it is known what happens to the files, and only as the switch asks
+ * ({@link filesOnRemoval}, core decisions D-04 and D-13).
  */
 export class DsDriver implements ProgramDriver {
   public readonly type = "downloadstation";
@@ -109,11 +136,14 @@ export class DsDriver implements ProgramDriver {
     if (!t) {
       return "Download Station's last answer does not list this download";
     }
-    const finished = FINISHED.has(rawStatus(t));
-    if (finished && deleteFiles) {
+    const files = filesOnRemoval(t);
+    if (!files) {
+      return "it is not known what Download Station does with the files of a download in this state";
+    }
+    if (files === "kept" && deleteFiles) {
       return "Download Station does not delete the files of a finished download";
     }
-    if (!finished && !deleteFiles) {
+    if (files === "discarded" && !deleteFiles) {
       return "Download Station deletes what an unfinished download loaded";
     }
     return undefined;
@@ -132,9 +162,9 @@ export class DsDriver implements ProgramDriver {
         });
         return;
       case "remove": {
-        // Download Station keeps a finished task's files and discards what an unfinished one loaded, with or without
-        // force_complete (cmeans spec `delete_download`, measured on DSM 7.1 and 7.2.2) — a removal it cannot carry out
-        // as asked is refused (core decision D-13)
+        // without force_complete Download Station keeps a finished task's files and discards what an unfinished one
+        // loaded (cmeans spec `delete_download`) — a removal it cannot carry out as asked, or whose outcome for the
+        // files is not known, is refused (core decision D-13)
         const refused = this.refusal(cmd.key, cmd.deleteFiles === true);
         if (refused) {
           throw new RefusedError(refused);

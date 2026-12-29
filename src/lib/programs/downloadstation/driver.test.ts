@@ -370,18 +370,72 @@ describe("Download Station driver", () => {
     expect(sent.find(f => f.get("method") === "create")?.get("uri")).toBe("http://example.com/a\\,b");
   });
 
-  it("counts a paused task with every byte as finished when it says what a removal can do (core decision D-13)", async () => {
-    // dbid_2 has every byte; paused, Download Station keeps its files on removal like a finished task's
-    await start({
-      list: withStatus(withStatus(listOf("4.1-5012", "running"), "dbid_2", "paused"), "dbid_1", "paused"),
-    });
-    const s = await driver.poll();
-    expect(s.items.map(i => [i.key, i.status])).toEqual([
-      ["dbid_1", "paused"],
-      ["dbid_2", "completed"],
-    ]);
-    expect([driver.removable("dbid_2", false), driver.removable("dbid_2", true)]).toEqual([true, false]);
-    expect([driver.removable("dbid_1", false), driver.removable("dbid_1", true)]).toEqual([false, true]);
+  it("offers and carries out a removal only where it is known what happens to the files (core decision D-13)", async () => {
+    const some = { size_downloaded: 25, speed_download: 5 };
+    const all = { size_downloaded: 100, speed_download: 0 };
+    const failed = (error_detail: string): Record<string, unknown> => ({ status_extra: { error_detail } });
+    // [raw status, its byte counts, more of the task, offered with the switch off, offered with it on]
+    const table: [string, Record<string, unknown> | undefined, Record<string, unknown>, boolean, boolean][] = [
+      ["finished", all, {}, true, false],
+      ["seeding", all, {}, true, false],
+      ["waiting", some, {}, false, true],
+      ["downloading", some, {}, false, true],
+      ["downloading", { ...some, speed_download: 0 }, {}, false, true],
+      ["downloading", { size_downloaded: 0, speed_download: 0 }, { size: 0 }, false, true],
+      ["paused", some, {}, false, true],
+      ["paused", { size_downloaded: 0 }, { size: 0 }, false, true],
+      ["filehosting_waiting", some, {}, false, true],
+      ["error", some, {}, false, true],
+      ["error", some, failed("broken_link"), false, true],
+      // nobody says what Download Station does with these
+      ["error", all, failed("extract_failed"), false, false],
+      ["error", all, failed("extract_failed_disk_full"), false, false],
+      ["paused", all, {}, false, false],
+      ["paused", undefined, {}, false, false],
+      ["finishing", all, {}, false, false],
+      ["extracting", all, {}, false, false],
+      ["hash_checking", some, {}, false, false],
+      ["captcha_needed", some, {}, false, false],
+    ];
+    const list = listOf("4.1-5012", "running");
+    const tasks = table.map(([status, transfer, more], i) => ({
+      id: `dbid_${i}`,
+      title: `task ${i}`,
+      type: "bt",
+      username: "admin",
+      size: 100,
+      status,
+      additional: { transfer },
+      ...more,
+    }));
+    await start({ list: { ...list, data: { ...list.data, tasks } } });
+    await driver.poll();
+    for (const [i, [status, , more, off, on]] of table.entries()) {
+      for (const [deleteFiles, offered] of [
+        [false, off],
+        [true, on],
+      ] as const) {
+        const where = `${status} ${JSON.stringify(more)} deleteFiles=${deleteFiles}`;
+        expect(driver.removable(`dbid_${i}`, deleteFiles), where).toBe(offered);
+        const outcome = await driver.command({ kind: "remove", key: `dbid_${i}`, deleteFiles }).then(
+          () => "sent",
+          (err: unknown) => (err instanceof RefusedError ? err.message : String(err)),
+        );
+        if (offered) {
+          expect(outcome, where).toBe("sent");
+        } else if (!off && !on) {
+          expect(outcome, where).toBe(
+            "it is not known what Download Station does with the files of a download in this state",
+          );
+        } else {
+          expect(outcome, where).toMatch(/^Download Station (deletes|does not delete) /);
+        }
+      }
+    }
+    // one request per removal it offers
+    expect(server.calls.map(formOf).filter(f => f.get("method") === "delete")).toHaveLength(
+      table.reduce((n, [, , , off, on]) => n + Number(off) + Number(on), 0),
+    );
   });
 
   it("pauses again a task whose pause came undone within two polls, and keeps the pause for everything", async () => {

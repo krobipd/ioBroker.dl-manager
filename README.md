@@ -153,6 +153,7 @@ The test button on a program's card asks the program once and shows its answer.
 
 - New: the switch "Also delete the files when removing" on the settings page and on the card of each program that can delete files, off by default
 - Changed: a download has no remove datapoint while its program cannot remove it as the switch says
+- Changed: Download Station has no remove while it is unknown what happens to the files: finishing, extracting, checking, failed extraction, or fully loaded and paused
 - Changed: requires js-controller 8.0.2 and admin 8.3.27
 - Changed: torrents show the same status in every program: waiting without speed, checking without metadata; a paused program shows its unfinished downloads as paused
 - Changed: while a program is paused, a download added, resumed or started in it waits until the pause ends, in every program

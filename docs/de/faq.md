@@ -63,8 +63,10 @@ Nur wenn der Schalter **Beim Entfernen auch die Dateien löschen** es sagt — a
 oder auf der Karte eines Programms, das Dateien löschen kann. Aus (Vorgabe): `remove` nimmt den Download aus der Liste des
 Programms, die Dateien bleiben erhalten. An: das Programm löscht auch, was es für diesen Download geladen hat. Kann ein
 Programm einen Download nicht so entfernen, wie der Schalter sagt, hat dieser Download kein `remove`, bis es geht —
-Download Station etwa verwirft die Daten einer unfertigen Aufgabe immer, also hat eine unfertige Aufgabe bei Schalter aus
-kein `remove`.
+Download Station etwa verwirft beim Entfernen die Daten einer unfertigen Aufgabe, also hat eine unfertige Aufgabe bei
+Schalter aus kein `remove`. Ist nicht bekannt, was Download Station mit den Dateien macht, fehlt `remove` in beiden
+Stellungen: während es eine Aufgabe abschließt, entpackt oder prüft, nach einem gescheiterten Entpacken und bei einem
+vollständig geladenen Download, der angehalten ist — der bekommt sein `remove`, sobald du ihn fortsetzt.
 
 ## Ein fertiger Download bleibt im Objektbaum
 

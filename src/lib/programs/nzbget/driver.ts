@@ -1,3 +1,4 @@
+import { recordsIn } from "../../core/answer";
 import { ProtocolError, RefusedError } from "../../core/errors";
 import { ProgramVersion } from "../../core/version";
 import type {
@@ -12,7 +13,7 @@ import type {
 import { RETRY_EXTRA } from "../retry-extra";
 import { NzbClient } from "./client";
 import { toSnapshot } from "./map";
-import { asRecords, asText, toKiB } from "../../core/units";
+import { asText, toKiB } from "../../core/units";
 
 /**
  * The states of a queued job a removal reaches. In every other one NZBGet post-processes it: the job has its `PostInfo`
@@ -20,6 +21,24 @@ import { asRecords, asText, toKiB } from "../../core/units";
  * `DownloadQueueUpdate`, NZBGet 24.8 and 26.3).
  */
 const REMOVABLE: ReadonlySet<string> = new Set(["QUEUED", "PAUSED", "DOWNLOADING", "FETCHING"]);
+
+/** How often a removed link is looked for in NZBGet's lists, and how long the driver waits between. */
+const PARK_ATTEMPTS = 5;
+const PARK_WAIT_MS = 1_000;
+
+/** One entry of the queue or the history. */
+type Entry = Record<string, unknown>;
+
+/** The queued jobs and the history entries of one answer, by NZBID. */
+interface Lists {
+  queue: ReadonlyMap<string, Entry>;
+  history: ReadonlyMap<string, Entry>;
+}
+
+const byId = (list: unknown, what: string): ReadonlyMap<string, Entry> =>
+  new Map(recordsIn(list, what).map(e => [String(e.NZBID), e]));
+
+const isLink = (e: Entry | undefined): boolean => asText(e?.Kind) === "URL";
 
 /** Download a failed job again (`HistoryRedownload`). */
 const EXTRAS: readonly ExtraDefinition[] = [RETRY_EXTRA];
@@ -41,10 +60,8 @@ export class NzbDriver implements ProgramDriver {
   public readonly extras = EXTRAS;
   private readonly client: NzbClient;
   private readonly version = new ProgramVersion();
-  /** The queued jobs of the last answer, by NZBID. */
-  private queue = new Map<string, Record<string, unknown>>();
-  /** The history entries of the last answer, by NZBID. */
-  private history = new Map<string, Record<string, unknown>>();
+  /** The lists of the last answer. */
+  private lists: Lists = { queue: new Map(), history: new Map() };
 
   /**
    * @param cfg the settings row
@@ -75,38 +92,52 @@ export class NzbDriver implements ProgramDriver {
     const history = await this.client.call("history", [false]);
     // toSnapshot refuses a list out of shape — the queue is taken only from an answer it accepted
     const snapshot = toSnapshot(version, status, groups, history, m => this.deps.log.debug(m));
-    this.queue = new Map(asRecords(groups).map(g => [String(g.NZBID), g]));
-    this.history = new Map(asRecords(history).map(h => [String(h.NZBID), h]));
+    this.lists = { queue: byId(groups, "NZBGet's listgroups"), history: byId(history, "NZBGet's history") };
     return snapshot;
+  }
+
+  /** @returns NZBGet's lists now — the queue first: what leaves it meanwhile stands in the history */
+  private async readLists(): Promise<Lists> {
+    const queue = byId(await this.client.call("listgroups", [0]), "NZBGet's listgroups");
+    return { queue, history: byId(await this.client.call("history", [false]), "NZBGet's history") };
   }
 
   /**
    * The edit actions that remove a download as asked, so that neither the queue nor the history lists it any more (core
    * decisions D-04 and D-13). Out of the queue only GroupFinalDelete leaves no history entry, and it deletes what the job
    * loaded (QueueEditor.cpp `EditGroup`, `SetAvoidHistory`, `SetCleanupDisk`). GroupParkDelete would keep the files, but
-   * its history entry goes only together with them. A link NZBGet has not fetched yet loaded nothing, but it becomes a
-   * loading job under the same id (QueueCoordinator.cpp `AddNzbFileToQueue`), so it is treated alike; while it waits it
-   * goes into the history whatever the action (UrlCoordinator.cpp `DeleteQueueEntry`) and is deleted there. From the
+   * its history entry goes only together with them. A link NZBGet has not made a job of yet loaded nothing: whatever the
+   * action, it goes into the history while it waits (UrlCoordinator.cpp `DeleteQueueEntry`) and is deleted there. But it
+   * can become a loading job under the same id at any moment (QueueCoordinator.cpp `AddNzbFileToQueue`), so with the
+   * switch off it is parked, which never deletes a file, and {@link parked} says whether it still was a link. From the
    * history HistoryDelete deletes the folder of a job that was deleted or failed its repair or unpack, and keeps every
    * other's (HistoryCoordinator.cpp `HistoryDelete`); a URL entry loaded nothing. What NZBGet cannot remove as asked is
    * refused.
    *
    * @param key the NZBID
    * @param deleteFiles the files go too
+   * @param lists NZBGet's lists
    * @returns the edit actions, or why NZBGet cannot remove the job as asked
    */
-  private removal(key: string, deleteFiles: boolean): { actions: readonly string[] } | { refused: string } {
-    const job = this.queue.get(key);
+  private removal(
+    key: string,
+    deleteFiles: boolean,
+    lists: Lists,
+  ): { actions: readonly string[] } | { refused: string } {
+    const job = lists.queue.get(key);
     if (job) {
       if (!REMOVABLE.has(asText(job.Status))) {
         return { refused: "NZBGet removes no download while it post-processes it" };
       }
+      if (isLink(job)) {
+        return { actions: [deleteFiles ? "GroupFinalDelete" : "GroupParkDelete", "HistoryDelete"] };
+      }
       if (!deleteFiles) {
         return { refused: "NZBGet keeps the files of an unfinished download only in its history" };
       }
-      return { actions: asText(job.Kind) === "URL" ? ["GroupFinalDelete", "HistoryDelete"] : ["GroupFinalDelete"] };
+      return { actions: ["GroupFinalDelete"] };
     }
-    const entry = this.history.get(key);
+    const entry = lists.history.get(key);
     if (!entry) {
       return { refused: "NZBGet's last answer does not list this download" };
     }
@@ -131,7 +162,36 @@ export class NzbDriver implements ProgramDriver {
    * @returns whether removing it reaches what core decision D-04 asks, as NZBGet's last answer stands
    */
   public removable(key: string, deleteFiles: boolean): boolean {
-    return "actions" in this.removal(key, deleteFiles);
+    return "actions" in this.removal(key, deleteFiles, this.lists);
+  }
+
+  /**
+   * Looks where a link went that was parked. NZBGet ends the fetching of a link first and moves it only then
+   * (UrlCoordinator.cpp `UrlCompleted`).
+   *
+   * @param key the NZBID
+   * @returns whether it stands in the history as a link; false: NZBGet lists it no more, it keeps no history
+   */
+  private async parked(key: string): Promise<boolean> {
+    for (let attempt = 0; attempt < PARK_ATTEMPTS; attempt++) {
+      if (attempt > 0) {
+        await new Promise<void>(resolve => {
+          // the adapter refuses a timer while it stops — then there is nothing left to wait for
+          if (this.deps.setTimeout(resolve, PARK_WAIT_MS) === undefined) {
+            resolve();
+          }
+        });
+      }
+      const { queue, history } = await this.readLists();
+      const entry = queue.get(key) ?? history.get(key);
+      if (entry && !isLink(entry)) {
+        throw new ProtocolError("nzbget: the link became a download before it was removed");
+      }
+      if (!queue.has(key)) {
+        return entry !== undefined;
+      }
+    }
+    throw new ProtocolError("nzbget: the link is still in the queue");
   }
 
   /** @param cmd the command */
@@ -140,19 +200,25 @@ export class NzbDriver implements ProgramDriver {
     switch (cmd.kind) {
       case "pause":
       case "resume":
-        if (!this.queue.has(cmd.key)) {
+        if (!this.lists.queue.has(cmd.key)) {
           throw new ProtocolError("nzbget: only a job in the queue can be paused or resumed");
         }
         await this.client.call("editqueue", [cmd.kind === "pause" ? "GroupPause" : "GroupResume", "", id(cmd.key)]);
         return;
       case "remove": {
-        const removal = this.removal(cmd.key, cmd.deleteFiles === true);
+        const deleteFiles = cmd.deleteFiles === true;
+        // a link may have become a job since the last poll
+        const reread = !deleteFiles && isLink(this.lists.queue.get(cmd.key));
+        const removal = this.removal(cmd.key, deleteFiles, reread ? await this.readLists() : this.lists);
         if ("refused" in removal) {
           throw new RefusedError(removal.refused);
         }
         for (const action of removal.actions) {
           // an action that finds nothing answers false and is no failure
           await this.client.call("editqueue", [action, "", id(cmd.key)]);
+          if (action === "GroupParkDelete" && !(await this.parked(cmd.key))) {
+            return;
+          }
         }
         return;
       }

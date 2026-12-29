@@ -111,12 +111,12 @@ it. The datapoints of the download are not part of it — the settings under _De
 A download its program cannot remove the way the switch says has no `remove` — it gets it back as soon as removing works
 again, for example once it has finished or the switch changed:
 
-| Program                 | What it cannot do                                                                                                      |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| aria2, pyLoad, rTorrent | delete files — their cards have no switch                                                                              |
-| SABnzbd                 | delete the files of a finished download; remove a download while it post-processes it                                  |
-| NZBGet                  | delete the files of a finished download; keep the files of any other one; remove a download while it post-processes it |
-| Download Station        | delete the files of a finished download; keep what an unfinished one loaded                                            |
+| Program                 | What it cannot do                                                                                                                                                                                                                                          |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| aria2, pyLoad, rTorrent | delete files — their cards have no switch                                                                                                                                                                                                                  |
+| SABnzbd                 | delete the files of a finished download; remove a download while it post-processes it                                                                                                                                                                      |
+| NZBGet                  | delete the files of a finished download; keep the files of any other one, as soon as it has fetched its NZB; remove a download while it post-processes it                                                                                                  |
+| Download Station        | delete the files of a finished download; keep what an unfinished one loaded; remove a download while it finishes, extracts or checks it, after a failed extraction, or when it is fully loaded and paused — it is not known what happens to the files then |
 
 ## Deleting datapoints
 

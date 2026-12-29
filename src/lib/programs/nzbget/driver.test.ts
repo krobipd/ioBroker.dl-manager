@@ -214,7 +214,7 @@ describe("NZBGet removal out of the queue (core decisions D-04, D-13)", () => {
     }
   });
 
-  it("removes a link NZBGet still fetches out of the history too, and refuses to keep files it may load by then", async () => {
+  it("removes a link NZBGet still fetches with the switch on out of the history too", async () => {
     const { s, edits } = await nzbQueue([
       { NZBID: 1, Kind: "URL", Status: "QUEUED" },
       { NZBID: 2, Kind: "URL", Status: "FETCHING" },
@@ -222,9 +222,6 @@ describe("NZBGet removal out of the queue (core decisions D-04, D-13)", () => {
     try {
       const d = new NzbDriver(cfg(s.baseUrl), { ...timers, log });
       await d.poll();
-      // the link becomes a loading job under the same id (QueueCoordinator.cpp AddNzbFileToQueue)
-      expect([d.removable("1", false), d.removable("2", false)]).toEqual([false, false]);
-      await expect(d.command({ kind: "remove", key: "1" })).rejects.toThrow(RefusedError);
       await d.command({ kind: "remove", key: "1", deleteFiles: true });
       await d.command({ kind: "remove", key: "2", deleteFiles: true });
       // a waiting link goes into the history whatever the action (UrlCoordinator.cpp DeleteQueueEntry)
@@ -232,6 +229,157 @@ describe("NZBGet removal out of the queue (core decisions D-04, D-13)", () => {
     } finally {
       await s.close();
     }
+  });
+});
+
+/** What NZBGet lists in {@link linkWorld}, and what happens there beside an answer. */
+interface LinkWorld {
+  groups: unknown;
+  history: Record<string, unknown>[];
+  /** Runs after NZBGet took an edit action. */
+  onEdit?: (action: string) => void;
+  /** Runs after the answer to a list, counted from the last edit action on. */
+  onList?: (count: number) => void;
+}
+
+const LINK = { NZBID: 1, Kind: "URL", Status: "QUEUED" };
+// the job a fetched link becomes, under the same id (QueueCoordinator.cpp AddNzbFileToQueue)
+const JOB = { NZBID: 1, Kind: "NZB", Status: "DOWNLOADING" };
+const DELETED_LINK = { NZBID: 1, Kind: "URL", Status: "DELETED/MANUAL", DeleteStatus: "MANUAL" };
+
+/**
+ * A driver that has seen one waiting link, on an NZBGet whose lists the test moves.
+ *
+ * @param test what happens then: gets the driver, NZBGet's lists, the edits it got and the waits the driver took
+ */
+async function linkWorld(
+  test: (d: NzbDriver, world: LinkWorld, edits: string[], waits: { count: number; stopped: boolean }) => Promise<void>,
+): Promise<void> {
+  const world: LinkWorld = { groups: [LINK], history: [] };
+  const edits: string[] = [];
+  const waits = { count: 0, stopped: false };
+  let lists = 0;
+  const s = await startFixtureServer(call => {
+    const { method, params } = JSON.parse(call.body) as { method: string; params: unknown[] };
+    const answer = (result: unknown): { body: unknown } => ({ body: { version: "1.1", id: 1, result } });
+    if (method === "editqueue") {
+      edits.push(String(params[0]));
+      lists = 0;
+      world.onEdit?.(String(params[0]));
+      return answer(true);
+    }
+    const shown = answer({ version: "26.3", status: {}, listgroups: world.groups, history: world.history }[method]);
+    if (method === "listgroups" || method === "history") {
+      world.onList?.(++lists);
+    }
+    return shown;
+  });
+  // the driver's own wait of a second runs at once; every other timer is a request's deadline
+  const setTimeout = (cb: () => void, ms: number): ioBroker.Timeout | undefined => {
+    if (ms !== 1_000) {
+      return timers.setTimeout(cb, ms);
+    }
+    waits.count++;
+    return waits.stopped ? undefined : timers.setTimeout(cb, 0);
+  };
+  try {
+    const d = new NzbDriver(cfg(s.baseUrl), { ...timers, setTimeout, log });
+    await d.poll();
+    expect([d.removable("1", false), d.removable("1", true)]).toEqual([true, true]);
+    await test(d, world, edits, waits);
+  } finally {
+    await s.close();
+  }
+}
+
+describe("NZBGet removal of a link with the switch off (core decision D-04)", () => {
+  const remove = (d: NzbDriver): Promise<void> => d.command({ kind: "remove", key: "1" });
+
+  it.each(["QUEUED", "PAUSED", "FETCHING"])("parks a link that is %s and deletes its history entry", async Status => {
+    await linkWorld(async (d, world, edits, waits) => {
+      world.groups = [{ ...LINK, Status }];
+      await d.poll();
+      expect(d.removable("1", false)).toBe(true);
+      world.onEdit = action => {
+        world.groups = [];
+        world.history = action === "GroupParkDelete" ? [DELETED_LINK] : [];
+      };
+      await remove(d);
+      expect(edits).toEqual(["GroupParkDelete", "HistoryDelete"]);
+      // the first look comes without a wait
+      expect(waits.count).toBe(0);
+    });
+  });
+
+  it("sends nothing once the link has become a job, as for every loading one", async () => {
+    await linkWorld(async (d, world, edits) => {
+      world.groups = [JOB];
+      await expect(remove(d)).rejects.toThrow(
+        new RefusedError("NZBGet keeps the files of an unfinished download only in its history"),
+      );
+      expect(edits).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["loads on in the queue", { groups: [JOB], history: [] }],
+    ["was parked with its files", { groups: [], history: [{ ...JOB, Status: "DELETED/MANUAL" }] }],
+  ])("fails and deletes nothing when the link became a job just before it was parked: it %s", async (_what, after) => {
+    await linkWorld(async (d, world, edits) => {
+      world.onEdit = () => Object.assign(world, after);
+      await expect(remove(d)).rejects.toThrow("nzbget: the link became a download before it was removed");
+      expect(edits).toEqual(["GroupParkDelete"]);
+    });
+  });
+
+  it("waits for a link that comes into the history only after the second look", async () => {
+    await linkWorld(async (d, world, edits, waits) => {
+      world.onList = count => {
+        if (edits.length === 1 && count === 4) {
+          Object.assign(world, { groups: [], history: [DELETED_LINK] });
+        }
+      };
+      await remove(d);
+      expect(edits).toEqual(["GroupParkDelete", "HistoryDelete"]);
+      expect(waits.count).toBe(2);
+    });
+  });
+
+  it("misses no link that moves into the history between the two lists", async () => {
+    await linkWorld(async (d, world, edits) => {
+      world.onList = count => {
+        if (edits.length === 1 && count === 1) {
+          Object.assign(world, { groups: [], history: [DELETED_LINK] });
+        }
+      };
+      await remove(d);
+      expect(edits).toEqual(["GroupParkDelete", "HistoryDelete"]);
+    });
+  });
+
+  it("is done when neither list has the link any more — NZBGet keeps no history (KeepHistory 0)", async () => {
+    await linkWorld(async (d, world, edits) => {
+      world.onEdit = () => (world.groups = []);
+      await remove(d);
+      expect(edits).toEqual(["GroupParkDelete"]);
+    });
+  });
+
+  it("takes an answer that is no list for no proof that the link is gone", async () => {
+    await linkWorld(async (d, world, edits) => {
+      world.onEdit = () => (world.groups = null);
+      await expect(remove(d)).rejects.toThrow("NZBGet's listgroups");
+      expect(edits).toEqual(["GroupParkDelete"]);
+    });
+  });
+
+  it.each([false, true])("fails when the link stays in the queue — adapter stopping: %s", async stopped => {
+    await linkWorld(async (d, _world, edits, waits) => {
+      waits.stopped = stopped;
+      await expect(remove(d)).rejects.toThrow("nzbget: the link is still in the queue");
+      expect(edits).toEqual(["GroupParkDelete"]);
+      expect(waits.count).toBe(4);
+    });
   });
 });
 

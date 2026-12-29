@@ -253,7 +253,8 @@ describe(
       const shown = async (scope: (typeof SCOPES)[number]): Promise<unknown[]> =>
         inTree((await asked(lists, { scope })).a.objects, "qbittorrent-a");
       expect(await shown("all")).toEqual(["done", "run", "seed", "wait"]);
-      // a seeding download is not finished yet — it still works —, and nothing is left to load of it
+      // a seeding download is not finished yet — it still works —, and nothing is left to load of it: if it stayed at
+      // "only unfinished", that scope would show the same as "without finished", and the rule names three scopes
       expect(await shown("withoutCompleted")).toEqual(["run", "seed", "wait"]);
       expect(await shown("unfinished")).toEqual(["run", "wait"]);
     });
