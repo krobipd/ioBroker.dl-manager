@@ -259,6 +259,10 @@ describe("JDownloader package rules (written out, not taken from map.ts)", () =>
     expect(st([link({ enabled: true, running: true })])).toBe("downloading");
   });
 
+  it("shows a link JDownloader skips paused", () => {
+    expect(st([link({ enabled: true, skipped: true })])).toBe("paused");
+  });
+
   it("calls an empty package queued, never completed or paused", () => {
     expect(st([])).toBe("queued");
   });

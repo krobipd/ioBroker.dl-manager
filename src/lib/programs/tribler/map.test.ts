@@ -51,6 +51,10 @@ describe("Tribler status", () => {
     }
   });
 
+  it.each(["LOADING", "CIRCUITS", "EXIT_NODES"])("shows a download that has no connection yet waiting: %s", key => {
+    expect(mapTblStatus(key, () => undefined)).toBe("waiting");
+  });
+
   it("names an unknown status in a debug line", () => {
     const lines: string[] = [];
     expect(mapTblStatus("FROZEN", m => lines.push(m))).toBe("queued");

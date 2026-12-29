@@ -21,6 +21,10 @@ describe("pyLoad status of a package", () => {
     }
   });
 
+  it("shows a file pyLoad skipped completed", () => {
+    expect(mapPyStatus(4, () => undefined)).toBe("completed");
+  });
+
   it("names an unknown file code in a debug line", () => {
     const lines: string[] = [];
     expect(mapPyStatus(99, m => lines.push(m))).toBe("queued");

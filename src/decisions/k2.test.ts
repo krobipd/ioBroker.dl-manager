@@ -484,6 +484,7 @@ const NAMED_BY_THE_LIST = {
 const THE_SAME = [
   "its loading starts",
   "loads, nothing comes in",
+  "waits because the file host makes it wait",
   "waits for the user",
   "waits until the program tries again",
   "finds out what there is to load",
@@ -527,7 +528,10 @@ const jdArchive = (id: string): Row => ({
 const JD: Program = {
   "loads, bytes come in": each(jdTask, "PluginProgress:DOWNLOAD"),
   "its loading starts": { "running:true": { running: true } },
-  "loads, nothing comes in": each(jdTask, "PluginProgress:WAIT"),
+  // the plugin of the file host waits: a time of its own or the gap between two starts (PluginForHost.java `sleep`,
+  // `waitForNextStartAllowed`), or until the service has the file on its own server (plugins/hoster/ RapidsPl.java,
+  // AllDebridCom.java, LinkSnappyCom.java, HighWayCore.java, FakirdebridNet.java)
+  "waits because the file host makes it wait": each(jdTask, "PluginProgress:WAIT"),
   "waits for the user": each(jdTask, "PluginProgress:CAPTCHA", "PluginProgress:USERIO"),
   "waits until the program tries again": {
     "ConditionalSkipReason:WaitingSkipReason": {
@@ -535,7 +539,7 @@ const JD: Program = {
     },
   },
   "waits for its turn": { none: {} },
-  "the user stopped it": { "enabled:false": { enabled: undefined }, "skipped:true": { skipped: true } },
+  "the user stopped it": { "enabled:false": { enabled: undefined } },
   "the program's own pause holds it": { "none, held": {} },
   // JDownloader checks the hash of a file once it is loaded (HTTPDownloader.java), MEGA's decryption comes then too
   "is verified after the download": each(jdTask, "PluginProgress:HASH"),
@@ -716,10 +720,9 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
   sabnzbd: {
     // Fetching: SABnzbd loads the repair blocks a job still needs
     "loads, bytes come in": each(sab, "q:Downloading", "q:Fetching"),
-    "loads, nothing comes in": each(sab, "q:Propagating"),
     "finds out what there is to load": each(sab, "q:Grabbing"),
     "its files are checked": each(sab, "q:Checking"),
-    "waits for its turn": each(sab, "q:Queued", "q:Idle"),
+    "waits for its turn": each(sab, "q:Queued"),
     "the user stopped it": each(sab, "q:Paused"),
     // a job that waits under the user's pause is `Queued` (api.py `build_queue`)
     "the program's own pause holds it": { "q:Queued, held": sab("q:Queued") },
@@ -790,7 +793,10 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
   pyload: {
     "loads, bytes come in": each(py, 12),
     "its loading starts": each(py, 7),
-    "loads, nothing comes in": each(py, 5),
+    // `waiting`: the plugin of the file host waits a set time (plugins/base/hoster.py `wait`) — the host's waiting time
+    // and also the break before the plugin tries again (`retry`, `retry_captcha`); at XDCC it waits for the bot that has
+    // the file (plugins/downloaders/XDCC.py)
+    "waits because the file host makes it wait": each(py, 5),
     "waits until the program tries again": each(py, 6),
     "finds out what there is to load": each(py, 10),
     "waits for its turn": each(py, 2, 3),
@@ -799,7 +805,7 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
     "the user stopped it": each(py, 9),
     "the program's own pause holds it": { "3, held": py(3) },
     "the last work after the download": each(py, 13),
-    "it is finished": each(py, 0, 4),
+    "it is finished": each(py, 0),
     "it failed": each(py, 1, 8),
   },
   rqbit: {
@@ -823,8 +829,7 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
   },
   tribler: {
     "loads, bytes come in": each(tbl, "DOWNLOADING"),
-    // LOADING, CIRCUITS and EXIT_NODES: Tribler has no connection ready for it yet
-    "loads, nothing comes in": each(tbl, "DOWNLOADING:idle", "LOADING", "CIRCUITS", "EXIT_NODES"),
+    "loads, nothing comes in": each(tbl, "DOWNLOADING:idle"),
     "finds out what there is to load": each(tbl, "METADATA"),
     "waits for the check of its files": each(tbl, "WAITING_FOR_HASHCHECK"),
     "its files are checked": each(tbl, "HASHCHECKING"),
@@ -843,7 +848,8 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
     "finds out what there is to load": { "Status_Down:metadata": { bits: 129, size: 0 } },
     "its files are checked": { Status_Checking: { bits: 130 } },
     "waits for its turn": { Status_Queued_Down: { bits: 192 } },
-    // without the paused bit: a torrent nobody started
+    // after "Stop" µTorrent reports an unfinished torrent neither started nor paused: 136 = loaded + checked, "Stopped"
+    // (test/fixtures/utorrent/3.3.0.30470/all-stopped/list.json)
     "the user stopped it": { Status_Paused: { bits: 160 }, Status_Incomplete: { bits: 128 } },
     "it is given to others": { Status_Up: { bits: 129, progress: 1000 } },
     "waits for its turn to be given to others": { Status_Queued_Up: { bits: 192, progress: 1000 } },
@@ -869,6 +875,10 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
     "loads, bytes come in": each(ds, "downloading"),
     "loads, nothing comes in": {
       "downloading:idle": ds("downloading", {}, 25, 0),
+    },
+    // a status of the task list (Download Station Web API guide, appendix A); what a file host makes a task wait is the
+    // number of seconds its module returns (Developer Guide to File Hosting Module, `DOWNLOAD_COUNT`)
+    "waits because the file host makes it wait": {
       filehosting_waiting: ds("filehosting_waiting", { type: "http" }, 25, 0),
     },
     "finds out what there is to load": { "downloading:metadata": ds("downloading", { size: 0 }, 0, 0) },
@@ -924,12 +934,21 @@ const TYPES = Object.keys(RAWS) as ProgramType[];
 
 /**
  * The rule leaves its word open: raw statuses no other program has a like of, and the rule does not say what they stand
- * for. Which word of the list they show is checked beside the programs (`map.test.ts`).
+ * for; and raw statuses that only resemble another one and that the rule equates with none — skipped, held back on
+ * purpose, no connection yet. Which word of the list they show is checked beside the programs (`map.test.ts`).
  */
 const LEFT_OPEN: Readonly<Partial<Record<ProgramType, Raws>>> = {
-  // a text in the user's language, no status of its own
-  jdownloader: { "status-text-only:Fertig": { status: "Fertig" } },
-  "jdownloader-cloud": { "status-text-only:Fertig": { status: "Fertig" } },
+  // a text in the user's language, no status of its own; and a link JDownloader itself leaves out, for want of an account
+  // or a captcha for example (DownloadWatchDog.java `setSkipReason`)
+  jdownloader: { "status-text-only:Fertig": { status: "Fertig" }, "skipped:true": { skipped: true } },
+  "jdownloader-cloud": { "status-text-only:Fertig": { status: "Fertig" }, "skipped:true": { skipped: true } },
+  // Propagating: SABnzbd holds the job back for the propagation delay the user set (api.py `propagation_delay_left`);
+  // Idle: its word for a queue that loads nothing (api.py `build_queue`)
+  sabnzbd: each(sab, "q:Propagating", "q:Idle"),
+  // `skipped`: pyLoad left the file out (core/threads/download_thread.py `Skip`)
+  pyload: each(py, 4),
+  // the anonymous circuits or the DHT are not ready yet (downloads_endpoint.py `_get_extended_status`)
+  tribler: each(tbl, "LOADING", "CIRCUITS", "EXIT_NODES"),
   // what came of the download is there, with something the program warns of
   nzbget: each(
     nzb,
