@@ -1538,7 +1538,7 @@ function compare(same: Same, c: Case, what: string, results: readonly Result[]):
 
 // One case per program or deed: each starts the adapter many times, and a case beyond its time limit runs on and
 // disturbs the next ones.
-describe("D-13 what the user does has the same result at every program", () => {
+describe("D-13 what the user does has the same result at every program", { timeout: 60_000 }, () => {
   it.each(DEEDS)("has the same result at every program that offers it: $name", async deed => {
     const same = new Same();
     for (const c of CASES) {

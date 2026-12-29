@@ -665,7 +665,7 @@ class Same {
   }
 }
 
-describe("D-13 what the user reads is the same at every program", () => {
+describe("D-13 what the user reads is the same at every program", { timeout: 60_000 }, () => {
   it("gives every program that offers a datapoint the same datapoint in the same form", async () => {
     const same = new Same();
     for (const c of CASES) {

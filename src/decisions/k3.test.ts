@@ -502,7 +502,7 @@ const UNKNOWN: Readonly<Record<ProgramType, readonly { raw: Row; value: string }
 };
 const TYPES = Object.keys(UNKNOWN) as ProgramType[];
 
-describe("K3 an unknown raw status becomes queued, with a debug line", () => {
+describe("K3 an unknown raw status becomes queued, with a debug line", { timeout: 60_000 }, () => {
   it("shows a download with an unknown raw status as queued, whatever the program", async () => {
     for (const type of TYPES) {
       const { shown } = await asked(

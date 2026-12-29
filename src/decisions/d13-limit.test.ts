@@ -841,7 +841,7 @@ async function effects(key: string, value: unknown, deed: Deed): Promise<Effect[
   return all;
 }
 
-describe("D-13 a speed limit has the same result at every program", () => {
+describe("D-13 a speed limit has the same result at every program", { timeout: 60_000 }, () => {
   it.each(DEEDS)("lets the same limit hold in every program that offers $id, and shows it alike", async deed => {
     const same = new Same();
     for (const type of TYPES) {

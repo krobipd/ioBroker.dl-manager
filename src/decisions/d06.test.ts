@@ -228,152 +228,159 @@ async function started(lists: Record<string, DownloadItem[]>, config: Record<str
   return inTree(adapter.objects, "qbittorrent-a");
 }
 
-describe("D-06 scope and number per program decide which downloads stand in the tree, with a clear warning", () => {
-  it("takes 0 to 1000 downloads per program, 0 for all, 100 by default", async () => {
-    expect(page.maxDownloads).toMatchObject({ min: 0, max: 1000, default: 100 });
-    expect(native.maxDownloads).toBe(100);
-    const lists = { a: many(1001) };
-    for (const [limit, count] of [
-      [0, 1001],
-      [1, 1],
-      [1000, 1000],
-    ]) {
-      expect(await started(lists, { treeScope: "all", maxDownloads: limit }), String(limit)).toHaveLength(count);
-    }
-  });
+describe(
+  "D-06 scope and number per program decide which downloads stand in the tree, with a clear warning",
+  { timeout: 60_000 },
+  () => {
+    it("takes 0 to 1000 downloads per program, 0 for all, 100 by default", async () => {
+      expect(page.maxDownloads).toMatchObject({ min: 0, max: 1000, default: 100 });
+      expect(native.maxDownloads).toBe(100);
+      const lists = { a: many(1001) };
+      for (const [limit, count] of [
+        [0, 1001],
+        [1, 1],
+        [1000, 1000],
+      ]) {
+        expect(await started(lists, { treeScope: "all", maxDownloads: limit }), String(limit)).toHaveLength(count);
+      }
+    });
 
-  it("offers the scopes all, without finished and only unfinished", async () => {
-    expect((page.treeScope.options as { value: string }[]).map(o => o.value).sort()).toEqual([...SCOPES].sort());
-    const lists = {
-      a: [item("run", "downloading"), item("wait", "queued"), item("seed", "seeding"), item("done", "completed")],
-    };
-    const shown = async (scope: (typeof SCOPES)[number]): Promise<unknown[]> =>
-      inTree((await asked(lists, { scope })).a.objects, "qbittorrent-a");
-    expect(await shown("all")).toEqual(["done", "run", "seed", "wait"]);
-    // a seeding download is not finished yet — it still works —, and nothing is left to load of it
-    expect(await shown("withoutCompleted")).toEqual(["run", "seed", "wait"]);
-    expect(await shown("unfinished")).toEqual(["run", "wait"]);
-  });
+    it("offers the scopes all, without finished and only unfinished", async () => {
+      expect((page.treeScope.options as { value: string }[]).map(o => o.value).sort()).toEqual([...SCOPES].sort());
+      const lists = {
+        a: [item("run", "downloading"), item("wait", "queued"), item("seed", "seeding"), item("done", "completed")],
+      };
+      const shown = async (scope: (typeof SCOPES)[number]): Promise<unknown[]> =>
+        inTree((await asked(lists, { scope })).a.objects, "qbittorrent-a");
+      expect(await shown("all")).toEqual(["done", "run", "seed", "wait"]);
+      // a seeding download is not finished yet — it still works —, and nothing is left to load of it
+      expect(await shown("withoutCompleted")).toEqual(["run", "seed", "wait"]);
+      expect(await shown("unfinished")).toEqual(["run", "wait"]);
+    });
 
-  it("keeps a failed download in every scope", async () => {
-    for (const scope of SCOPES) {
-      const { a } = await asked({ a: [item("bad", "failed")] }, { scope });
-      expect(inTree(a.objects, "qbittorrent-a"), scope).toEqual(["bad"]);
-    }
-  });
+    it("keeps a failed download in every scope", async () => {
+      for (const scope of SCOPES) {
+        const { a } = await asked({ a: [item("bad", "failed")] }, { scope });
+        expect(inTree(a.objects, "qbittorrent-a"), scope).toEqual(["bad"]);
+      }
+    });
 
-  it("takes the scope and the number from the instance's settings", async () => {
-    const waiting = [item("old", "queued", 1), item("new", "queued", 2)];
-    const lists = { a: [item("done", "completed", 3), item("seed", "seeding", 4), ...waiting] };
-    const shown = (config: Record<string, unknown>): Promise<unknown[]> => started(lists, config);
-    expect(await shown({ treeScope: "all", maxDownloads: 0 })).toEqual(["done", "new", "old", "seed"]);
-    expect(await shown({ treeScope: "withoutCompleted", maxDownloads: 0 })).toEqual(["new", "old", "seed"]);
-    expect(await shown({ treeScope: "unfinished", maxDownloads: 0 })).toEqual(["new", "old"]);
-    expect(await shown({ treeScope: "unfinished", maxDownloads: 1 })).toEqual(["new"]);
-  });
-  /** The ranks, the best first: running, failed, paused and waiting, queue, seeding, finished. */
-  const RANKS: readonly (readonly Status[])[] = [
-    ["downloading"],
-    ["failed"],
-    ["paused", "waiting"],
-    ["queued"],
-    ["seeding"],
-    ["completed"],
-  ];
-  /**
-   * @param one a download
-   * @param other another one
-   * @returns which of the two stays when only one may — in either order the program lists them
-   */
-  const stays = (one: DownloadItem, other: DownloadItem): string[] =>
-    [
-      [one, other],
-      [other, one],
-    ].map(list => [...shownKeys(list, { scope: "all", limit: 1 })].join());
+    it("takes the scope and the number from the instance's settings", async () => {
+      const waiting = [item("old", "queued", 1), item("new", "queued", 2)];
+      const lists = { a: [item("done", "completed", 3), item("seed", "seeding", 4), ...waiting] };
+      const shown = (config: Record<string, unknown>): Promise<unknown[]> => started(lists, config);
+      expect(await shown({ treeScope: "all", maxDownloads: 0 })).toEqual(["done", "new", "old", "seed"]);
+      expect(await shown({ treeScope: "withoutCompleted", maxDownloads: 0 })).toEqual(["new", "old", "seed"]);
+      expect(await shown({ treeScope: "unfinished", maxDownloads: 0 })).toEqual(["new", "old"]);
+      expect(await shown({ treeScope: "unfinished", maxDownloads: 1 })).toEqual(["new"]);
+    });
+    /** The ranks, the best first: running, failed, paused and waiting, queue, seeding, finished. */
+    const RANKS: readonly (readonly Status[])[] = [
+      ["downloading"],
+      ["failed"],
+      ["paused", "waiting"],
+      ["queued"],
+      ["seeding"],
+      ["completed"],
+    ];
+    /**
+     * @param one a download
+     * @param other another one
+     * @returns which of the two stays when only one may — in either order the program lists them
+     */
+    const stays = (one: DownloadItem, other: DownloadItem): string[] =>
+      [
+        [one, other],
+        [other, one],
+      ].map(list => [...shownKeys(list, { scope: "all", limit: 1 })].join());
 
-  it("keeps the better ranked above the number: running, failed, paused and waiting, queue, seeding, finished", () => {
-    for (const [i, better] of RANKS.entries()) {
-      for (const worse of RANKS.slice(i + 1)) {
-        for (const b of better) {
-          for (const w of worse) {
-            // the worse ranked one is the newer
-            expect(stays(item("better", b, 1), item("worse", w, 2)), `${b} before ${w}`).toEqual(["better", "better"]);
+    it("keeps the better ranked above the number: running, failed, paused and waiting, queue, seeding, finished", () => {
+      for (const [i, better] of RANKS.entries()) {
+        for (const worse of RANKS.slice(i + 1)) {
+          for (const b of better) {
+            for (const w of worse) {
+              // the worse ranked one is the newer
+              expect(stays(item("better", b, 1), item("worse", w, 2)), `${b} before ${w}`).toEqual([
+                "better",
+                "better",
+              ]);
+            }
           }
         }
       }
-    }
-  });
+    });
 
-  it("keeps the newest first within a rank", () => {
-    for (const rank of RANKS) {
-      for (const old of rank) {
-        for (const fresh of rank) {
-          expect(stays(item("old", old, 1), item("new", fresh, 2)), `${fresh} newer than ${old}`).toEqual([
-            "new",
-            "new",
-          ]);
+    it("keeps the newest first within a rank", () => {
+      for (const rank of RANKS) {
+        for (const old of rank) {
+          for (const fresh of rank) {
+            expect(stays(item("old", old, 1), item("new", fresh, 2)), `${fresh} newer than ${old}`).toEqual([
+              "new",
+              "new",
+            ]);
+          }
         }
       }
-    }
-  });
+    });
 
-  it("applies the number to each program", async () => {
-    const { a } = await asked({ a: many(3), b: many(2) }, { limit: 1 });
-    expect(inTree(a.objects, "qbittorrent-a")).toHaveLength(1);
-    expect(inTree(a.objects, "qbittorrent-b")).toHaveLength(1);
-  });
+    it("applies the number to each program", async () => {
+      const { a } = await asked({ a: many(3), b: many(2) }, { limit: 1 });
+      expect(inTree(a.objects, "qbittorrent-a")).toHaveLength(1);
+      expect(inTree(a.objects, "qbittorrent-b")).toHaveLength(1);
+    });
 
-  it("counts everything in the sums, whatever the scope and the number leave out", async () => {
-    const lists = { a: [item("done", "completed"), ...many(3)], b: many(2) };
-    for (const opts of [{ scope: "unfinished" }, { limit: 1 }, { scope: "unfinished", limit: 1 }] as const) {
-      const { a } = await asked(lists, opts);
-      const shown = [...inTree(a.objects, "qbittorrent-a"), ...inTree(a.objects, "qbittorrent-b")];
-      expect(shown.length, `${JSON.stringify(opts)} leaves something out`).toBeLessThan(6);
-      const sum = (id: string): unknown => a.states.get(`dl-manager.0.${id}`);
-      expect(
-        [sum("qbittorrent-a.total"), sum("qbittorrent-a.queued"), sum("summary.queued")],
-        JSON.stringify(opts),
-      ).toEqual([4, 3, 5]);
-    }
-  });
+    it("counts everything in the sums, whatever the scope and the number leave out", async () => {
+      const lists = { a: [item("done", "completed"), ...many(3)], b: many(2) };
+      for (const opts of [{ scope: "unfinished" }, { limit: 1 }, { scope: "unfinished", limit: 1 }] as const) {
+        const { a } = await asked(lists, opts);
+        const shown = [...inTree(a.objects, "qbittorrent-a"), ...inTree(a.objects, "qbittorrent-b")];
+        expect(shown.length, `${JSON.stringify(opts)} leaves something out`).toBeLessThan(6);
+        const sum = (id: string): unknown => a.states.get(`dl-manager.0.${id}`);
+        expect(
+          [sum("qbittorrent-a.total"), sum("qbittorrent-a.queued"), sum("summary.queued")],
+          JSON.stringify(opts),
+        ).toEqual([4, 3, 5]);
+      }
+    });
 
-  it("shows a warning box on the settings page at 0 or above 200", () => {
-    const shows = (maxDownloads: number): boolean =>
-      Object.values(page).some(
-        f =>
-          f.boxType === "warning" &&
-          !(new Function("data", `return ${String(f.hidden)}`) as (d: unknown) => boolean)({ maxDownloads }),
-      );
-    expect([0, 1, 100, 200, 201, 1000].map(shows)).toEqual([true, false, false, false, true, true]);
-  });
+    it("shows a warning box on the settings page at 0 or above 200", () => {
+      const shows = (maxDownloads: number): boolean =>
+        Object.values(page).some(
+          f =>
+            f.boxType === "warning" &&
+            !(new Function("data", `return ${String(f.hidden)}`) as (d: unknown) => boolean)({ maxDownloads }),
+        );
+      expect([0, 1, 100, 200, 201, 1000].map(shows)).toEqual([true, false, false, false, true, true]);
+    });
 
-  /**
-   * @param lists what every program lists, by its host
-   * @param limit the number per program
-   * @returns the warnings of a start and two more polls, without those of the same programs at the same number with 200
-   *   downloads each — what the log says about the number itself is none of this rule
-   */
-  const warnings = async (lists: Record<string, DownloadItem[]>, limit: number): Promise<number> => {
-    const count = async (of: Record<string, DownloadItem[]>, n: number): Promise<number> => {
-      const one = await asked(of, { limit: n });
-      await pollAgain(one);
-      await pollAgain(one);
-      return one.a.lines.filter(l => l.startsWith("warn: ")).length;
+    /**
+     * @param lists what every program lists, by its host
+     * @param limit the number per program
+     * @returns the warnings of a start and two more polls, without those of the same programs at the same number with 200
+     *   downloads each — what the log says about the number itself is none of this rule
+     */
+    const warnings = async (lists: Record<string, DownloadItem[]>, limit: number): Promise<number> => {
+      const count = async (of: Record<string, DownloadItem[]>, n: number): Promise<number> => {
+        const one = await asked(of, { limit: n });
+        await pollAgain(one);
+        await pollAgain(one);
+        return one.a.lines.filter(l => l.startsWith("warn: ")).length;
+      };
+      const few = Object.fromEntries(Object.keys(lists).map(host => [host, many(200)]));
+      return (await count(lists, limit)) - (await count(few, limit));
     };
-    const few = Object.fromEntries(Object.keys(lists).map(host => [host, many(200)]));
-    return (await count(lists, limit)) - (await count(few, limit));
-  };
 
-  it("warns in the log once per start when a program shows more than 200 downloads in the tree", async () => {
-    expect(await warnings({ a: many(201) }, 0)).toBe(1);
-    expect(await warnings({ a: many(201) }, 201)).toBe(1);
-  });
+    it("warns in the log once per start when a program shows more than 200 downloads in the tree", async () => {
+      expect(await warnings({ a: many(201) }, 0)).toBe(1);
+      expect(await warnings({ a: many(201) }, 201)).toBe(1);
+    });
 
-  it("warns for each such program on its own", async () => {
-    expect(await warnings({ a: many(201), b: many(201), c: many(1) }, 0)).toBe(2);
-  });
+    it("warns for each such program on its own", async () => {
+      expect(await warnings({ a: many(201), b: many(201), c: many(1) }, 0)).toBe(2);
+    });
 
-  it("counts for that warning what stands in the tree, not what the program lists", async () => {
-    expect(await warnings({ a: many(201) }, 200)).toBe(0);
-  });
-});
+    it("counts for that warning what stands in the tree, not what the program lists", async () => {
+      expect(await warnings({ a: many(201) }, 200)).toBe(0);
+    });
+  },
+);

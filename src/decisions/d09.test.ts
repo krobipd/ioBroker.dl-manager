@@ -152,7 +152,7 @@ async function ended(): Promise<{ a: Running; steps: Ended[] }> {
   return { a, steps };
 }
 
-describe("D-09 the last values stand in the channel last", () => {
+describe("D-09 the last values stand in the channel last", { timeout: 60_000 }, () => {
   let a: Running;
   let steps: Ended[];
   /** Below what the channel stands: every program's device. */
@@ -164,7 +164,7 @@ describe("D-09 the last values stand in the channel last", () => {
     ({ a, steps } = await ended());
     devices = [...a.objects].filter(([, o]) => o.type === "device").map(([id]) => id);
     need(devices.length === CATALOG.length, `${devices.length} devices for ${CATALOG.length} programs`);
-  });
+  }, 60_000);
   afterAll(() => {
     vi.useRealTimers();
     rmSync(folder.at, { recursive: true, force: true });

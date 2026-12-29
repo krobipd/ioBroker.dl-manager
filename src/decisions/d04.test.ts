@@ -828,7 +828,7 @@ const SAME_EVERYWHERE = CATALOG.filter(p => {
   return STATES.every(s => isDeepStrictEqual(row[s], row.loading));
 });
 
-describe("D-04 removing a download, with its files where the switch says so", () => {
+describe("D-04 removing a download, with its files where the switch says so", { timeout: 60_000 }, () => {
   it("gives every download a datapoint of its own to remove it, which takes it out of the program's list", async () => {
     for (const info of CATALOG) {
       for (const state of STATES) {

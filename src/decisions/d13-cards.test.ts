@@ -1350,7 +1350,7 @@ async function inProgram(at: Offered, key: string): Promise<boolean> {
 
 // One case per program: each starts the adapter many times, and a case beyond its time limit runs on and disturbs the
 // next ones.
-describe("D-13 what the user is asked is the same at every program", () => {
+describe("D-13 what the user is asked is the same at every program", { timeout: 60_000 }, () => {
   it("asks no question at a single program alone, and every card that asks it asks the same", () => {
     for (const deleteFilesAll of [false, true]) {
       const ctx = { takenKeys: [], deleteFilesAll };

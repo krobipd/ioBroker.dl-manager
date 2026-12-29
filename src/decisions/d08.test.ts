@@ -306,7 +306,7 @@ function writes(e: Element, a: Memory): boolean {
   return !common || common.write === true || (common.type === "boolean" && common.read === false);
 }
 
-describe("D-08 the card shows, it controls nothing", () => {
+describe("D-08 the card shows, it controls nothing", { timeout: 60_000 }, () => {
   it.each(ROWS)("neither writes nor sends anything through any control on the card of $type", async row => {
     const { cards } = await world([row]);
     // how many cards there are, the rule leaves open

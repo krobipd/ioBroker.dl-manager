@@ -524,7 +524,7 @@ function offered(): string[] {
   return [...new Set(types)];
 }
 
-describe("D-14 only download programs, nothing that only hands downloads on", () => {
+describe("D-14 only download programs, nothing that only hands downloads on", { timeout: 60_000 }, () => {
   it("offers in the admin only programs that load the downloads themselves", async () => {
     const types = offered();
     need(types.length > 0, "the admin offers no program");

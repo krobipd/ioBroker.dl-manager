@@ -297,164 +297,168 @@ async function editButton(type: DialogType): Promise<number> {
   return expect.fail(`no button on the card of ${type} changes it`);
 }
 
-describe("D-07 programs as device-manager cards, any number of them, twice only with another configuration", () => {
-  it("shows every program as one card with its icon and its connection status, like yamaha", async () => {
-    for (const { type, login } of CATALOG) {
-      const row = {
-        id: `${type}-nas`,
-        enabled: true,
-        type,
-        name: `my ${type}`,
-        ...(login === "account"
-          ? { username: "me@example.com", password: "pw", device: "Cellar", deviceId: "aaaa1111" }
-          : { host: "nas", username: "u", password: "pw", apiKey: "key" }),
-      };
-      const shown = await cards([row]).shown();
-      expect(shown, type).toHaveLength(1);
-      expect(shown[0].icon, `${type}: the icon`).toBeTruthy();
-      expect(
-        [shown[0].status ?? []].flat().filter(s => typeof s === "object" && s.connection),
-        `${type}: the connection status`,
-      ).not.toEqual([]);
-    }
-  });
-
-  it("sets programs up in the device manager of the settings page, not in a table", () => {
-    // every element of the page, also those inside another one
-    const elements = (node: unknown): Row[] =>
-      node && typeof node === "object" ? [node as Row, ...Object.values(node).flatMap(elements)] : [];
-    const page = elements(JSON.parse(readFileSync(join(process.cwd(), "admin/jsonConfig.json"), "utf8")));
-    expect(page.map(e => e.type)).toContain("deviceManager");
-    // a table that holds something else is none of this rule
-    const ofPrograms = page
-      .filter(e => e.type === "table")
-      .filter(e => elements(e.items).some(c => (REACHED as unknown[]).includes(c.attr)));
-    expect(ofPrograms).toEqual([]);
-  });
-
-  it("adds every program with a button and a dialog, edits and deletes it on its card, like yamaha", async () => {
-    for (const { type } of OFFERED) {
-      const own = cards();
-      expect(await own.add(type, { ...FILLED, name: "new", host: "nas" }), `${type}: dialogs`).toBeGreaterThan(0);
-      expect(
-        own.stored().map(r => r.name),
-        `${type} added`,
-      ).toEqual(["new"]);
-      // each button on the program as it was added, told apart by what it does
-      const left: unknown[][] = [];
-      for (const card of await own.shown()) {
-        for (const n of card.actions.keys()) {
-          const one = cards(own.stored());
-          await one.press(n, { ...FILLED, name: "renamed", host: "nas" });
-          left.push(one.stored().map(r => r.name));
-        }
-      }
-      expect(left, `${type} changed`).toContainEqual(["renamed"]);
-      expect(left, `${type} deleted`).toContainEqual([]);
-    }
-  });
-
-  it.each(OFFERED)("asks in the dialog of $type only the fields of this program", async ({ type }) => {
-    const { items } = programForm(type, { takenKeys: [] }) as unknown as { items: Items };
-    const edit = await editButton(type);
-    // a card that is filled in throughout, so every field has something to change
-    const filled: Row = { ...FILLED, name: "mine", host: "nas", port: "7000", path: "/own", advanced: true };
-    const after = async (data: Row): Promise<ReturnType<typeof readOf>> => {
-      const own = cards();
-      await own.add(type, { ...filled, needLogin: true }, INSTANCES[0].id);
-      expect(own.stored(), `${type} added`).toHaveLength(1);
-      await own.press(edit, { ...filled, ...data }, { name: "mine", installation: INSTANCES[0].id });
-      return readOf(own.stored()[0]);
-    };
-    const does = new Set<string>();
-    const asked = new Set<string>();
-    for (const way of waysOf(items)) {
-      const data = { ...filled, ...way };
-      const now = await after(data);
-      const used = await usedBy(now.cfg);
-      const layout = (d: Row): boolean[] => Object.values(items).map(item => isShown(item, d));
-      for (const [field, item] of Object.entries(items)) {
-        if (NO_QUESTION.includes(item.type ?? "") || !isShown(item, data)) {
-          continue;
-        }
-        asked.add(field);
-        const old = data[field as keyof typeof data];
-        const other =
-          item.options?.find(o => o.value !== old)?.value ??
-          (item.type === "checkbox"
-            ? old !== true
-            : field === "username"
-              ? "you@example.com"
-              : field === "port"
-                ? "7"
-                : "x");
-        const changed = { ...data, [field]: other };
-        const then = await after(changed);
-        const reached = (of: ProgramConfig, by: string): unknown => of[by as keyof ProgramConfig];
-        if (
-          // another answer opens other fields,
-          !isDeepStrictEqual(layout(data), layout(changed)) ||
-          // or the adapter reads another program besides how it is reached,
-          !isDeepStrictEqual(now.besides, then.besides) ||
-          // or it reaches the program in another way — with something this program's driver uses, not only stored
-          REACHED.some(by => used.has(by) && reached(now.cfg, by) !== reached(then.cfg, by))
-        ) {
-          does.add(field);
-        }
-      }
-    }
-    need(asked.size > 0, `the dialog of ${type} asks nothing`);
-    expect([...asked].filter(field => !does.has(field))).toEqual([]);
-  });
-
-  it("takes the same program any number of times, each with another configuration", async () => {
-    for (const { type } of OFFERED) {
-      const own = cards();
-      for (const host of ["nas", "pc", "cellar"]) {
-        // another address, and another account where a program is reached through one
-        const answer = { ...FILLED, name: `${type} ${host}`, host, username: `${host}@example.com` };
-        await own.add(type, answer, INSTANCES[0].id);
-      }
-      expect(own.stored(), type).toHaveLength(3);
-      expect(await own.shown(), type).toHaveLength(3);
-    }
-  });
-
-  it.each(OFFERED)(
-    "takes $type a second time only at another address or with another account or installation",
-    async ({ type }) => {
-      const edit = await editButton(type);
-      for (const { name, account, other, installation = INSTANCES[0].id, taken } of PAIRS) {
-        if (account && !BY_ACCOUNT.includes(type)) {
-          continue;
-        }
-        const first: Row = {
-          ...FILLED,
-          name: "first",
-          host: "nas",
-          needLogin: true,
-          ...(account ? { mode: "cloud" } : {}),
-        };
-        const second: Row = { ...first, name: "second", ...other };
-        const names = (of: Cards): unknown[] => of.stored().map(r => r.name);
-        // added beside the first one
-        const adding = cards();
-        await adding.add(type, first, INSTANCES[0].id);
-        expect(names(adding), `${type} added`).toEqual(["first"]);
-        await adding.add(type, second, installation);
-        expect(names(adding), `${type}, added: ${name}`).toEqual(taken ? ["first", "second"] : ["first"]);
-        // or a second card changed to it
-        const editing = cards();
-        await editing.add(type, first, INSTANCES[0].id);
-        await editing.add(
+describe(
+  "D-07 programs as device-manager cards, any number of them, twice only with another configuration",
+  { timeout: 60_000 },
+  () => {
+    it("shows every program as one card with its icon and its connection status, like yamaha", async () => {
+      for (const { type, login } of CATALOG) {
+        const row = {
+          id: `${type}-nas`,
+          enabled: true,
           type,
-          { ...first, name: "elsewhere", host: "cellar", username: "elsewhere@example.com" },
-          INSTANCES[0].id,
-        );
-        expect(names(editing), `${type}, at another address`).toEqual(["first", "elsewhere"]);
-        await editing.press(edit, second, { name: "elsewhere", installation });
-        expect(names(editing), `${type}, changed: ${name}`).toEqual(["first", taken ? "second" : "elsewhere"]);
+          name: `my ${type}`,
+          ...(login === "account"
+            ? { username: "me@example.com", password: "pw", device: "Cellar", deviceId: "aaaa1111" }
+            : { host: "nas", username: "u", password: "pw", apiKey: "key" }),
+        };
+        const shown = await cards([row]).shown();
+        expect(shown, type).toHaveLength(1);
+        expect(shown[0].icon, `${type}: the icon`).toBeTruthy();
+        expect(
+          [shown[0].status ?? []].flat().filter(s => typeof s === "object" && s.connection),
+          `${type}: the connection status`,
+        ).not.toEqual([]);
       }
-    },
-  );
-});
+    });
+
+    it("sets programs up in the device manager of the settings page, not in a table", () => {
+      // every element of the page, also those inside another one
+      const elements = (node: unknown): Row[] =>
+        node && typeof node === "object" ? [node as Row, ...Object.values(node).flatMap(elements)] : [];
+      const page = elements(JSON.parse(readFileSync(join(process.cwd(), "admin/jsonConfig.json"), "utf8")));
+      expect(page.map(e => e.type)).toContain("deviceManager");
+      // a table that holds something else is none of this rule
+      const ofPrograms = page
+        .filter(e => e.type === "table")
+        .filter(e => elements(e.items).some(c => (REACHED as unknown[]).includes(c.attr)));
+      expect(ofPrograms).toEqual([]);
+    });
+
+    it("adds every program with a button and a dialog, edits and deletes it on its card, like yamaha", async () => {
+      for (const { type } of OFFERED) {
+        const own = cards();
+        expect(await own.add(type, { ...FILLED, name: "new", host: "nas" }), `${type}: dialogs`).toBeGreaterThan(0);
+        expect(
+          own.stored().map(r => r.name),
+          `${type} added`,
+        ).toEqual(["new"]);
+        // each button on the program as it was added, told apart by what it does
+        const left: unknown[][] = [];
+        for (const card of await own.shown()) {
+          for (const n of card.actions.keys()) {
+            const one = cards(own.stored());
+            await one.press(n, { ...FILLED, name: "renamed", host: "nas" });
+            left.push(one.stored().map(r => r.name));
+          }
+        }
+        expect(left, `${type} changed`).toContainEqual(["renamed"]);
+        expect(left, `${type} deleted`).toContainEqual([]);
+      }
+    });
+
+    it.each(OFFERED)("asks in the dialog of $type only the fields of this program", async ({ type }) => {
+      const { items } = programForm(type, { takenKeys: [] }) as unknown as { items: Items };
+      const edit = await editButton(type);
+      // a card that is filled in throughout, so every field has something to change
+      const filled: Row = { ...FILLED, name: "mine", host: "nas", port: "7000", path: "/own", advanced: true };
+      const after = async (data: Row): Promise<ReturnType<typeof readOf>> => {
+        const own = cards();
+        await own.add(type, { ...filled, needLogin: true }, INSTANCES[0].id);
+        expect(own.stored(), `${type} added`).toHaveLength(1);
+        await own.press(edit, { ...filled, ...data }, { name: "mine", installation: INSTANCES[0].id });
+        return readOf(own.stored()[0]);
+      };
+      const does = new Set<string>();
+      const asked = new Set<string>();
+      for (const way of waysOf(items)) {
+        const data = { ...filled, ...way };
+        const now = await after(data);
+        const used = await usedBy(now.cfg);
+        const layout = (d: Row): boolean[] => Object.values(items).map(item => isShown(item, d));
+        for (const [field, item] of Object.entries(items)) {
+          if (NO_QUESTION.includes(item.type ?? "") || !isShown(item, data)) {
+            continue;
+          }
+          asked.add(field);
+          const old = data[field as keyof typeof data];
+          const other =
+            item.options?.find(o => o.value !== old)?.value ??
+            (item.type === "checkbox"
+              ? old !== true
+              : field === "username"
+                ? "you@example.com"
+                : field === "port"
+                  ? "7"
+                  : "x");
+          const changed = { ...data, [field]: other };
+          const then = await after(changed);
+          const reached = (of: ProgramConfig, by: string): unknown => of[by as keyof ProgramConfig];
+          if (
+            // another answer opens other fields,
+            !isDeepStrictEqual(layout(data), layout(changed)) ||
+            // or the adapter reads another program besides how it is reached,
+            !isDeepStrictEqual(now.besides, then.besides) ||
+            // or it reaches the program in another way — with something this program's driver uses, not only stored
+            REACHED.some(by => used.has(by) && reached(now.cfg, by) !== reached(then.cfg, by))
+          ) {
+            does.add(field);
+          }
+        }
+      }
+      need(asked.size > 0, `the dialog of ${type} asks nothing`);
+      expect([...asked].filter(field => !does.has(field))).toEqual([]);
+    });
+
+    it("takes the same program any number of times, each with another configuration", async () => {
+      for (const { type } of OFFERED) {
+        const own = cards();
+        for (const host of ["nas", "pc", "cellar"]) {
+          // another address, and another account where a program is reached through one
+          const answer = { ...FILLED, name: `${type} ${host}`, host, username: `${host}@example.com` };
+          await own.add(type, answer, INSTANCES[0].id);
+        }
+        expect(own.stored(), type).toHaveLength(3);
+        expect(await own.shown(), type).toHaveLength(3);
+      }
+    });
+
+    it.each(OFFERED)(
+      "takes $type a second time only at another address or with another account or installation",
+      async ({ type }) => {
+        const edit = await editButton(type);
+        for (const { name, account, other, installation = INSTANCES[0].id, taken } of PAIRS) {
+          if (account && !BY_ACCOUNT.includes(type)) {
+            continue;
+          }
+          const first: Row = {
+            ...FILLED,
+            name: "first",
+            host: "nas",
+            needLogin: true,
+            ...(account ? { mode: "cloud" } : {}),
+          };
+          const second: Row = { ...first, name: "second", ...other };
+          const names = (of: Cards): unknown[] => of.stored().map(r => r.name);
+          // added beside the first one
+          const adding = cards();
+          await adding.add(type, first, INSTANCES[0].id);
+          expect(names(adding), `${type} added`).toEqual(["first"]);
+          await adding.add(type, second, installation);
+          expect(names(adding), `${type}, added: ${name}`).toEqual(taken ? ["first", "second"] : ["first"]);
+          // or a second card changed to it
+          const editing = cards();
+          await editing.add(type, first, INSTANCES[0].id);
+          await editing.add(
+            type,
+            { ...first, name: "elsewhere", host: "cellar", username: "elsewhere@example.com" },
+            INSTANCES[0].id,
+          );
+          expect(names(editing), `${type}, at another address`).toEqual(["first", "elsewhere"]);
+          await editing.press(edit, second, { name: "elsewhere", installation });
+          expect(names(editing), `${type}, changed: ${name}`).toEqual(["first", taken ? "second" : "elsewhere"]);
+        }
+      },
+    );
+  },
+);

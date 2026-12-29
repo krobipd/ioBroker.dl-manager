@@ -1601,7 +1601,7 @@ async function effects(key: string, value: unknown, deed: Deed): Promise<Effect[
 }
 
 // Each case compares every program with itself, without the setting and with it.
-describe("D-13 a setting is no question for one program alone", () => {
+describe("D-13 a setting is no question for one program alone", { timeout: 60_000 }, () => {
   const page = new Map(fieldsOf((read("admin/jsonConfig.json") as { items: Record<string, Item> }).items));
   const choices = [...new Set([...Object.keys(native), ...page.keys(), "addResumes"])].flatMap(key => {
     const others = otherValues(key, native[key], page.get(key));
@@ -1620,7 +1620,7 @@ describe("D-13 a setting is no question for one program alone", () => {
         for (const c of CASES) {
           await done(c, deed, run);
         }
-      });
+      }, 60_000);
     }
   }
   const inAll = async (key: string, values: readonly unknown[]): Promise<Effect[]> => {

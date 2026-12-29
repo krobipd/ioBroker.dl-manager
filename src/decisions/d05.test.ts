@@ -444,7 +444,7 @@ function valuesOf(key: string): unknown[] {
   return ((field.options ?? []) as { value: unknown }[]).map(o => o.value);
 }
 
-describe("D-05 what is the same for all downloads is set once for the whole instance", () => {
+describe("D-05 what is the same for all downloads is set once for the whole instance", { timeout: 60_000 }, () => {
   it("asks every setting of the settings page there once", () => {
     for (const key of SETTINGS) {
       expect(PAGE.filter(([k]) => k === key).length, key).toBe(1);

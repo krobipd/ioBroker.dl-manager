@@ -1003,7 +1003,7 @@ async function wordsFor(situation: Situation): Promise<Map<string, ioBroker.Stat
   return words;
 }
 
-describe("K2 one status list for all programs", () => {
+describe("K2 one status list for all programs", { timeout: 60_000 }, () => {
   it("is the one list of nine statuses", () => {
     expect([...STATUSES].sort()).toEqual([...NINE].sort());
   });

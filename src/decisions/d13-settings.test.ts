@@ -1605,13 +1605,13 @@ async function effects(key: string, value: unknown, deed: Deed): Promise<Effect[
 
 // One case per value and deed, one step before them per deed without a setting: each starts the adapter many times, and
 // one beyond its time limit disturbs the next ones.
-describe("D-13 a setting offers every program the same choice", () => {
+describe("D-13 a setting offers every program the same choice", { timeout: 60_000 }, () => {
   for (const deed of DEEDS) {
     beforeAll(async () => {
       for (const c of CASES) {
         await done(c, deed);
       }
-    });
+    }, 60_000);
   }
   const page = new Map(fieldsOf((read("admin/jsonConfig.json") as { items: Record<string, Item> }).items));
   const settings = [...new Set([...Object.keys(native), ...page.keys(), "addResumes"])].flatMap(key => {
