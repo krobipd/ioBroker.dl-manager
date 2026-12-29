@@ -1118,9 +1118,11 @@ describe("ProgramManager — user writes", () => {
     const waits =
       'qbittorrent-nas: "name-aaaa11112222" is removed as soon as the program has finished processing the download';
     expect([said(), w.drivers[0].commands]).toEqual([[waits], []]);
-    // a second press changes nothing
+    // a second press changes nothing and says nothing
+    const lines = infos(w);
     await press();
-    expect([said(), w.drivers[0].commands]).toEqual([[waits], []]);
+    expect(infos(w)).toEqual(lines);
+    expect(w.drivers[0].commands).toEqual([]);
     // the switch at the press decides on the files, not the one of the moment the program is through
     await m.apply([row("qbittorrent", "nas", "h1", { deleteFiles: true })]);
     expect(w.drivers).toHaveLength(1);
