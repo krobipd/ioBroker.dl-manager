@@ -2,9 +2,17 @@ import { LOCAL_PROGRAMS } from "../../api-limits";
 import type { CallPlace } from "../../core/call-budget";
 import { errText } from "../../err-text";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
-import { ProtocolError, RefusedError } from "../../core/errors";
+import { ProtocolError, refuseUnlessNow } from "../../core/errors";
 import { memoryRemovalStore, OwnRemovals, type Listed } from "../../core/own-removals";
-import type { Capability, Command, ProgramDriver, ProgramSnapshot, DriverDeps, ProgramConfig } from "../../core/model";
+import type {
+  Capability,
+  Command,
+  ProgramDriver,
+  ProgramSnapshot,
+  DriverDeps,
+  ProgramConfig,
+  Removable,
+} from "../../core/model";
 import { AriaClient, nodeSocket, type SocketFactory } from "./client";
 import { toSnapshot } from "./map";
 import { idIn, recordsIn } from "../../core/answer";
@@ -103,10 +111,10 @@ export class AriaDriver implements ProgramDriver {
   /**
    * @param key the download
    * @param deleteFiles the files go too
-   * @returns whether removing it reaches what core decision D-04 asks: only without its files, which aria2 keeps
+   * @returns when it can be removed as core decision D-04 asks: at once without its files, which aria2 keeps
    */
-  public removable(key: string, deleteFiles: boolean): boolean {
-    return !deleteFiles;
+  public removable(key: string, deleteFiles: boolean): Removable {
+    return deleteFiles ? { never: "aria2 deletes no files" } : "now";
   }
 
   /** @param cmd the command */
@@ -120,9 +128,7 @@ export class AriaDriver implements ProgramDriver {
         return;
       case "remove":
         // aria2's RPC deletes no file (RpcMethodFactory.cc): a removal that is to delete the files is refused
-        if (!this.removable(cmd.key, cmd.deleteFiles === true)) {
-          throw new RefusedError("aria2 deletes no files");
-        }
+        refuseUnlessNow(this.removable(cmd.key, cmd.deleteFiles === true));
         // a finished or failed one only leaves the result list; a running one is removed (files stay), and the poll
         // that finds it among the results clears it there
         if (this.stopped.has(cmd.key)) {

@@ -53,7 +53,7 @@ function need(ok: unknown, what: string): asserts ok {
 
 /** A download as the program's own answer lists it. */
 type Entry = Record<string, unknown>;
-/** What stands behind the clients of the programs with one list: their downloads, and every command they were sent. */
+/** What stands behind the clients: the downloads, and every command a program outside {@link SHELVING} was sent. */
 const program = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   sent: [] as { method: string; params: unknown }[],
@@ -73,7 +73,7 @@ interface Shelved {
   /** The program lists it as deleted. */
   deleted?: boolean;
 }
-/** The downloads of a program with more than one list, and what it did with the files of those it lists no more. */
+/** The downloads of a program of {@link SHELVING}, and what it did with the files of those it lists no more. */
 const shelf = vi.hoisted(() => ({
   all: new Map<string, Shelved>(),
   /** The downloads whose files the program deleted. */
@@ -321,14 +321,24 @@ vi.mock("../lib/programs/hadouken/client", () => ({
 vi.mock("../lib/programs/downloadstation/client", async importOriginal => ({
   ...(await importOriginal<object>()),
   DsClient: class {
-    call(api: string, method: string, params: Record<string, string>): Promise<unknown> {
-      const reads = {
-        "SYNO.DownloadStation.Task list": { tasks: program.rows },
-        "SYNO.DownloadStation.Info getinfo": { version_string: "4.1.2-5012", is_manager: true },
-        "SYNO.DownloadStation.Info getconfig": { bt_max_upload: 0 },
+    call(api: string, method: string, params?: Record<string, string>): Promise<unknown> {
+      const ids = params?.id?.split(",") ?? [];
+      for (const id of ids) {
+        const row: Entry = shelf.all.get(id)?.row ?? {};
+        if (method === "resume") {
+          row.status = "downloading";
+        } else if (method === "delete" && params?.force_complete !== "true") {
+          // cmeans spec delete_download: only a finished task is known to keep its files; it refuses force_complete, and
+          // what that does to an unfinished one depends on the task's source
+          shelf.move("results", id, null, !["finished", "seeding"].includes(String(row.status)));
+        }
+      }
+      const answers: Entry = {
+        list: { tasks: shelf.in("results").map(d => d.row) },
+        getinfo: { version_string: "4.1.2-5012", is_manager: true },
+        getconfig: { bt_max_upload: 0 },
       };
-      const done = params?.id?.split(",").map(id => ({ id, error: 0 }));
-      return program.ask(reads, `${api} ${method}`, params, done);
+      return Promise.resolve(answers[method] ?? ids.map(id => ({ id, error: 0 })));
     }
     reset(): undefined {
       return undefined;
@@ -523,10 +533,9 @@ type State = "loading" | "finished" | "failed";
 const STATES: readonly State[] = ["loading", "finished", "failed"];
 /**
  * Every place a download can stand at: a state, or — where the program removes it in another way there — the work after
- * the download, a link NZBGet has not made a job of yet or could not, a failed job whose folder NZBGet keeps, a task where
- * no source says what becomes of its files.
+ * the download, a link NZBGet has not made a job of yet or could not, a failed job whose folder NZBGet keeps.
  */
-type Place = State | "processing" | "link" | "failedLink" | "folderKept" | "unsure";
+type Place = State | "processing" | "link" | "failedLink" | "folderKept";
 /** The places of a download that has loaded nothing: whether its files go is no question there. */
 const LOADED_NOTHING: ReadonlySet<Place> = new Set<Place>(["link", "failedLink"]);
 /** What the switch says: the files stay, or they go too. */
@@ -544,8 +553,6 @@ type Removal = Partial<Record<Files, readonly Sent[]>>;
 // the program cannot delete the files of a download that stands at one of these places
 const neverDeletes = (reason: string, ...places: Place[]): Partial<Record<Place, { delete: string }>> =>
   Object.fromEntries(places.map(at => [at, { delete: reason }]));
-// the program cannot remove the download, whatever becomes of its files
-const never = (reason: string): Record<Files, string> => ({ keep: reason, delete: reason });
 /** Download Station, for an unfinished task. */
 const DISCARDS =
   "without force_complete delete discards what the task loaded (cmeans spec delete_download, HTTP tasks)";
@@ -553,24 +560,18 @@ const DISCARDS =
 /**
  * What a program cannot reach when it removes a download, and why, as its own source or measurement shows it. Core
  * decision D-13 takes the remove datapoint away there: this guard checks that nothing is offered and a command from
- * outside is refused. Everything not named here has to work,
- * at `unsure` only what is offered.
+ * outside is refused. Everything not named here has to work, at once or as soon as the program is through with the
+ * download.
  */
 const CANNOT: Partial<Record<ProgramType, Partial<Record<Place, Partial<Record<Files, string>>>>>> = {
-  sabnzbd: {
-    processing: never(
-      "delete passes over a job it post-processes, and cancel_pp stops only the first of its list (postproc.py)",
-    ),
-    finished: { delete: "del_files deletes a failed job's folder only (api.py _api_history_delete, database.py)" },
-  },
+  sabnzbd: neverDeletes(
+    "del_files deletes a failed job's folder only (api.py _api_history_delete, database.py)",
+    ...["processing" as const, "finished" as const],
+  ),
   // HistoryDelete: HistoryCoordinator.cpp
   nzbget: {
     loading: { keep: "HistoryDelete deletes the folder of a deleted job" },
-    processing: never(
-      "no Group…Delete takes out a job it post-processes (PrePostProcessor.cpp DownloadQueueUpdate); PostDelete puts it " +
-        "into the history, where its folder goes or stays by the step it was in",
-    ),
-    finished: { delete: "HistoryDelete keeps the folder of a successful job" },
+    ...neverDeletes("HistoryDelete keeps the folder of a successful job", "processing", "finished"),
     failed: { keep: "HistoryDelete deletes the folder of a failed job" },
     folderKept: {
       delete: "HistoryDelete keeps a folder unless deleted, or repair or unpack failed",
@@ -584,20 +585,27 @@ const CANNOT: Partial<Record<ProgramType, Partial<Record<Place, Partial<Record<F
   rtorrent: neverDeletes("d.erase leaves the files, no other command deletes them (command_download.cc)", ...STATES),
   downloadstation: {
     loading: { keep: DISCARDS },
-    finished: { delete: "delete keeps the files of a finished task (cmeans spec delete_download)" },
+    ...neverDeletes(
+      "delete keeps the files of a finished task (cmeans spec delete_download)",
+      "processing",
+      "finished",
+    ),
     failed: { keep: DISCARDS },
   },
 };
 
 const ask = (method: string, params?: unknown): readonly Sent[] => [{ method, params }];
 
-/** The programs with more than one list. Their stand-ins carry a removal out, so what counts there is the result. */
-const SHELVING = ["sabnzbd", "nzbget", "aria2"] as const;
+/**
+ * The programs with more than one list, and the one where the same request keeps or deletes the files by where the task
+ * stands. Their stand-ins carry a removal out, so what counts there is the result.
+ */
+const SHELVING = ["sabnzbd", "nzbget", "aria2", "downloadstation"] as const;
 type Shelving = (typeof SHELVING)[number];
 
 const isShelving = (type: ProgramType): type is Shelving => (SHELVING as readonly string[]).includes(type);
 
-// every program with one list: what takes a download out of it, with the switch off and on
+// every other program: what takes a download out of it, with the switch off and on
 function removalOf(key: string): Record<Exclude<ProgramType, Shelving>, Removal> {
   const n = Number(key);
   const jdownloader = {
@@ -609,7 +617,6 @@ function removalOf(key: string): Record<Exclude<ProgramType, Shelving>, Removal>
     keep: ask("torrent_remove", { ids: [key], delete_local_data: false }),
     delete: ask("torrent_remove", { ids: [key], delete_local_data: true }),
   };
-  const dsDelete = ask("SYNO.DownloadStation.Task delete", { id: key, force_complete: "false" });
   return {
     jdownloader,
     "jdownloader-cloud": jdownloader,
@@ -631,8 +638,6 @@ function removalOf(key: string): Record<Exclude<ProgramType, Shelving>, Removal>
     // remove leaves the files, removedata deletes them
     utorrent: { keep: ask(`action=remove&hash=${key}`), delete: ask(`action=removedata&hash=${key}`) },
     hadouken: { keep: ask("webui.perform", ["remove", [key]]), delete: ask("webui.perform", ["removedata", [key]]) },
-    // Download Station keeps a finished task's files and discards what an unfinished one loaded
-    downloadstation: { keep: dsDelete, delete: dsDelete },
     // cancel takes the NZB out of the queue and leaves its files, cancelDelete deletes them
     nzbvortex: { keep: ask(`nzb/${key}/cancel`), delete: ask(`nzb/${key}/cancelDelete`) },
     freebox: { keep: ask(`DELETE downloads/${key}`), delete: ask(`DELETE downloads/${key}/erase`) },
@@ -804,14 +809,16 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
       "downloading forcedDL metaDL forcedMetaDL stalledDL queuedDL stoppedDL pausedDL",
       "checkingDL checkingResumeData allocating unknown",
     ),
-    finished: each(qb, "uploading stalledUP forcedUP queuedUP stoppedUP pausedUP checkingUP moving"),
+    finished: each(qb, "uploading stalledUP forcedUP queuedUP stoppedUP pausedUP checkingUP"),
+    processing: each(qb, "moving"),
     failed: each(qb, "error", "missingFiles"),
   },
   transmission: TR,
   vuze: TR,
   deluge: {
     loading: each(dl, "Downloading Downloading:idle Downloading:metadata Paused Queued Checking Allocating"),
-    finished: each(dl, "Paused:done", "Seeding", "Queued:done", "Moving"),
+    finished: each(dl, "Paused:done", "Seeding", "Queued:done"),
+    processing: each(dl, "Moving"),
     failed: each(dl, "Error"),
   },
   sabnzbd: {
@@ -899,7 +906,8 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
       "DOWNLOADING DOWNLOADING:idle METADATA STOPPED QUEUED WAITING_FOR_HASHCHECK HASHCHECKING",
       "ALLOCATING_DISKSPACE LOADING CIRCUITS EXIT_NODES",
     ),
-    finished: each(tbl, "STOPPED:done SEEDING QUEUED:done MOVING"),
+    finished: each(tbl, "STOPPED:done SEEDING QUEUED:done"),
+    processing: each(tbl, "MOVING"),
     failed: each(tbl, "STOPPED_ON_ERROR"),
   },
   utorrent: {
@@ -929,13 +937,13 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
     failed: { Status_Error: bits(176) },
   },
   downloadstation: {
-    loading: each(ds, "downloading downloading:idle downloading:metadata waiting paused filehosting_waiting"),
+    loading: each(
+      ds,
+      "downloading downloading:idle downloading:metadata waiting paused filehosting_waiting hash_checking captcha_needed",
+    ),
+    processing: each(ds, "finishing extracting paused:done"),
     finished: each(ds, "finished seeding"),
     failed: each(ds, "error error:broken_link"),
-    // open: no source says what becomes of the files here (cmeans/mcp-synology cd9b9c7: spec, tests; Synology's Web API
-    // guide; py-synologydsm-api; 2026-12-29), so neither D-04's result nor that it is out of reach (D-13) is shown;
-    // the last one: a status the adapter does not know
-    unsure: each(ds, "finishing extracting hash_checking paused:done error:extract_failed_disk_full captcha_needed"),
   },
   // NZBVortex' documentation names its states by number
   nzbvortex: {
@@ -971,18 +979,33 @@ interface Listed {
   raw: string;
 }
 
+// the program's list a download with this raw status stands in
+function listOf(type: ProgramType, raw: string): string {
+  const status = raw.split(":")[0];
+  const lists: Record<string, string> =
+    type === "aria2" ? { active: "active", waiting: "waiting", paused: "waiting" } : { q: "queue", h: "history" };
+  return lists[status] ?? "results";
+}
+
 // puts the downloads where the program lists them
 function place(type: ProgramType, listed: readonly Listed[]): void {
   shelf.all.clear();
   shelf.erased.clear();
   program.rows = listed.map(l => ({ ...named(type, l.key), ...RAWS[type][l.place]?.[l.raw] }));
   for (const [i, { key, raw }] of listed.entries()) {
-    const status = raw.split(":")[0];
-    const list =
-      type !== "aria2"
-        ? { q: "queue", h: "history" }[status]
-        : { active: "active", waiting: "waiting", paused: "waiting" }[status];
-    shelf.all.set(key, { list: list ?? "results", row: program.rows[i] });
+    shelf.all.set(key, { list: listOf(type, raw), row: program.rows[i] });
+  }
+}
+
+// the program ends its work after the download — not on a paused one, that goes on only when it is resumed
+function finish(type: ProgramType, listed: readonly Listed[]): void {
+  const [raw, entry] = Object.entries(RAWS[type].finished)[0];
+  for (const { key } of listed.filter(l => l.place === "processing")) {
+    const d = shelf.all.get(key);
+    if (d && d.row.status !== "paused") {
+      Object.assign(d.row, entry);
+      d.list = listOf(type, raw);
+    }
   }
 }
 
@@ -1041,7 +1064,7 @@ interface Press {
   removes: string | undefined;
   /** The driver refused it. */
   refused: boolean;
-  /** Of a program with more than one list: the downloads no list has any more after it, and whose files are gone. */
+  /** Of a program of {@link SHELVING}: the downloads no list has any more after it, and whose files are gone. */
   gone: string[];
   erased: string[];
 }
@@ -1077,7 +1100,8 @@ async function pressAll(
             type,
             capabilities: real.capabilities,
             extras: real.extras,
-            removable: (key, deleteFiles) => real.removable?.(key, deleteFiles) ?? true,
+            removable: (key, deleteFiles) => real.removable?.(key, deleteFiles) ?? "now",
+            prepareRemoval: async key => real.prepareRemoval?.(key),
             poll: () => real.poll(),
             command: async cmd => {
               if (cmd.kind === "remove") {
@@ -1113,16 +1137,20 @@ async function pressAll(
     if (removes !== undefined && isShelving(info.type)) {
       await pollAgain(own);
     }
-    // at `unsure` a removal may wait until the task is finished
-    if (offered.includes(id) && !program.sent.length && RAWS[info.type].unsure) {
-      const done = { place: "finished", raw: "finished" } as const;
-      for (const now of [listed.map(l => (l.place === "unsure" ? { ...l, ...done } : l)), listed]) {
-        place(info.type, now);
-        await pollAgain(own);
-      }
+    // a removal may wait until the program is through with the download
+    const waits = offered.includes(id) && removes === undefined && RAWS[info.type].processing;
+    if (waits) {
+      await pollAgain(own);
+      finish(info.type, listed);
+      await pollAgain(own);
     }
     const gone = before.filter(key => !shelf.all.has(key));
-    return { id, asked: [...program.sent], removes, refused, gone, erased: [...shelf.erased] };
+    const result = { id, asked: [...program.sent], removes, refused, gone, erased: [...shelf.erased] };
+    if (waits) {
+      place(info.type, listed);
+      await pollAgain(own);
+    }
+    return result;
   };
   const presses: Press[] = [];
   for (const id of offered) {
@@ -1136,8 +1164,8 @@ async function pressAll(
 }
 
 /**
- * Presses everything a program offers and holds each download's removal against {@link removalOf} or, at a program with
- * more than one list, against what became of it — or, where {@link CANNOT} names a reason (core decision D-13), checks
+ * Presses everything a program offers and holds each download's removal against {@link removalOf} or, at a program of
+ * {@link SHELVING}, against what became of it — or, where {@link CANNOT} names a reason (core decision D-13), checks
  * that no removal is offered and one from outside is refused.
  *
  * @param info a program of the catalog
@@ -1172,13 +1200,6 @@ async function expectRemoval(
       const wanted = removalOf(key)[info.type][files];
       need(wanted, `${where}: neither a request nor a reason is named`);
       does = p => isDeepStrictEqual(p.asked, wanted);
-      if (at === "unsure") {
-        const works = (p: Press): boolean => p.asked.length > 0 && p.asked.every(s => isDeepStrictEqual([s], wanted));
-        // or a remove datapoint without effect
-        const idle = presses.filter(p => (p.removes ?? (p.id.endsWith(".remove") && key)) === key && !works(p));
-        expect(idle, `${where}, offered`).toEqual([]);
-        continue;
-      }
     }
     expect(
       presses.filter(does).map(p => p.id),

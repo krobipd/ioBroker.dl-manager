@@ -6,7 +6,14 @@ vi.mock("@iobroker/adapter-core", () => ({
 }));
 
 import { FakeAdapter } from "../../../test/helpers/fake-adapter";
-import { STATUSES, type Capability, type DownloadItem, type ExtraDefinition, type ProgramSnapshot } from "./model";
+import {
+  STATUSES,
+  type Capability,
+  type DownloadItem,
+  type ExtraDefinition,
+  type ProgramSnapshot,
+  type Removable,
+} from "./model";
 import { KnownObjects } from "../known-objects";
 import { ProgramTree, type TreeOptions } from "./tree";
 import { KnownStates } from "./states";
@@ -393,9 +400,10 @@ describe("ProgramTree — downloads", () => {
 
   it("gives a download its remove datapoint only while the program can remove it as the switch says (core decision D-13)", async () => {
     const a = new FakeAdapter(NS);
-    let can = false;
+    const never: Removable = { never: "it keeps the files" };
+    let can: Removable = never;
     const asked: boolean[] = [];
-    const removable = (_key: string, deleteFiles: boolean): boolean => {
+    const removable = (_key: string, deleteFiles: boolean): Removable => {
       asked.push(deleteFiles);
       return can;
     };
@@ -407,11 +415,16 @@ describe("ProgramTree — downloads", () => {
     expect(a.objects.has(`${CH}.progress`)).toBe(true);
     expect(asked).toEqual([true]);
     // it can be removed now — finished, or the switch changed: the datapoint comes
-    can = true;
+    can = "now";
     await t.sync(snap([item("aaaa11112222", { status: "completed" })]));
     expect(a.objects.get(`${CH}.remove`)?.common).toMatchObject({ type: "boolean", write: true });
+    // it stays while the removal has to wait for the program, without a write
+    can = "waits";
+    a.objectWrites = 0;
+    await t.sync(snap([item("aaaa11112222", { status: "completed" })]));
+    expect([a.objects.has(`${CH}.remove`), a.objectWrites]).toEqual([true, 0]);
     // no more — the datapoint goes, and an unchanged state writes nothing
-    can = false;
+    can = never;
     await t.sync(snap([item("aaaa11112222")]));
     expect(a.objects.has(`${CH}.remove`)).toBe(false);
     a.objectWrites = 0;
@@ -424,7 +437,7 @@ describe("ProgramTree — downloads", () => {
     const t = await makeTree(a);
     await t.sync(snap([item("aaaa11112222")]));
     expect(a.objects.has(`${CH}.remove`)).toBe(true);
-    const again = new ProgramTree(a, "qbittorrent-nas", "q", { ...driver(), removable: () => false }, ALL);
+    const again = new ProgramTree(a, "qbittorrent-nas", "q", { ...driver(), removable: () => ({ never: "no" }) }, ALL);
     await again.load();
     await again.sync(snap([item("aaaa11112222")]));
     expect(a.objects.has(`${CH}.remove`)).toBe(false);

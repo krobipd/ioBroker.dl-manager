@@ -116,12 +116,19 @@ gehören nicht dazu — die regeln die Einstellungen unter _Löschen von Datenpu
 Ein Download, den sein Programm nicht so entfernen kann, wie der Schalter sagt, hat kein `remove` — er bekommt es
 zurück, sobald das Entfernen wieder geht, etwa wenn er fertig ist oder der Schalter umgestellt wurde:
 
-| Programm                | Was es nicht kann                                                                                                                                                                                                                                                                                                |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| aria2, pyLoad, rTorrent | Dateien löschen — ihre Karten haben keinen Schalter                                                                                                                                                                                                                                                              |
-| SABnzbd                 | die Dateien eines fertigen Downloads löschen; einen Download entfernen, während es ihn nachbearbeitet                                                                                                                                                                                                            |
-| NZBGet                  | die Dateien eines fertigen Downloads löschen; die Dateien jedes anderen behalten, sobald es dessen NZB geholt hat; einen Download entfernen, während es ihn nachbearbeitet                                                                                                                                       |
-| Download Station        | die Dateien eines fertigen Downloads löschen; behalten, was ein unfertiger geladen hat; einen Download entfernen, während es ihn abschließt, entpackt oder prüft, nach einem gescheiterten Entpacken oder wenn er vollständig geladen und angehalten ist — dann ist nicht bekannt, was mit den Dateien geschieht |
+| Programm                | Was es nicht kann                                                                                                                                                                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| aria2, pyLoad, rTorrent | Dateien löschen — ihre Karten haben keinen Schalter                                                                                                                                                                                                          |
+| SABnzbd                 | die Dateien eines fertigen Downloads löschen oder eines, den es nachbearbeitet                                                                                                                                                                               |
+| NZBGet                  | die Dateien eines fertigen Downloads löschen oder eines, den es nachbearbeitet; die Dateien jedes anderen behalten, sobald es dessen NZB geholt hat                                                                                                          |
+| Download Station        | die Dateien eines vollständig geladenen Downloads löschen; behalten, was ein unfertiger geladen hat; einen Download entfernen, der erst nach dem vollständigen Laden scheiterte, etwa beim Entpacken — dann ist nicht bekannt, was mit den Dateien geschieht |
+
+Verarbeitet das Programm einen geladenen Download noch, wartet das Entfernen, bis es damit fertig ist: bei SABnzbd und
+NZBGet während der Nachbearbeitung, bei Download Station, während es ihn abschließt, entpackt oder prüft. Einen
+vollständig geladenen, angehaltenen Download lässt der Adapter bei Download Station dafür weiterlaufen. Ob auch die Dateien gehen, entscheidet der Schalter, wie er beim Drücken stand. Das Log nennt
+beides, das Warten und das Entfernen. Kann das Programm den Download am Ende nicht so entfernen, wie der Schalter sagt —
+etwa weil die Nachbearbeitung bei NZBGet scheiterte und es die Dateien löschen würde —, bleibt er stehen, und das Log
+warnt mit dem Grund. Nach einem Neustart des Adapters wartet nichts mehr; dann `remove` noch einmal drücken.
 
 ## Löschen von Datenpunkten
 

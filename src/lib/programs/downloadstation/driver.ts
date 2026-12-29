@@ -1,43 +1,66 @@
 import { errText } from "../../err-text";
 import { recordIn, recordsIn } from "../../core/answer";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
-import { ProtocolError, RefusedError } from "../../core/errors";
-import type { Capability, Command, DriverDeps, ProgramConfig, ProgramDriver, ProgramSnapshot } from "../../core/model";
-import { asRecord, asText, nonNegative, toKiB } from "../../core/units";
+import { ProtocolError, refuseUnlessNow } from "../../core/errors";
+import type {
+  Capability,
+  Command,
+  DriverDeps,
+  ProgramConfig,
+  ProgramDriver,
+  ProgramSnapshot,
+  Removable,
+} from "../../core/model";
+import { asRecord, asText, toKiB } from "../../core/units";
 import { DsClient, perId } from "./client";
-import { infoOf, isRunning, rawStatus, taskOf, toSnapshot, uploadLimitFields, type DsTask } from "./map";
+import { bytesOf, infoOf, isRunning, taskOf, toSnapshot, uploadLimitFields, type DsTask } from "./map";
 
 /** How many polls after a pause a task that runs again is paused once more instead of counting as started. */
 const WATCH_POLLS = 2;
-/** Raw states whose files Download Station keeps on removal: the cmeans spec's `finished` filter. */
-const KEPT: ReadonlySet<string> = new Set(["finished", "seeding"]);
-/** Raw states of an unfinished task, whose data Download Station discards on removal (cmeans spec `delete_download`). */
-const DISCARDED: ReadonlySet<string> = new Set([
-  "waiting",
-  "downloading",
-  "downloading:idle",
-  "downloading:metadata",
-  "paused",
-  "filehosting_waiting",
-  "error",
-]);
+/** Raw states of a finished task: Download Station keeps its files on removal (the cmeans spec's `finished` filter). */
+const FINISHED: ReadonlySet<string> = new Set(["finished", "seeding"]);
+/** Raw states of a task that has loaded everything and is moved or unpacked — it becomes a finished one. */
+const PROCESSED: ReadonlySet<string> = new Set(["finishing", "extracting"]);
+/** Raw states that tell on their own that a task is unfinished, also in an answer without its byte count. */
+const UNFINISHED: ReadonlySet<string> = new Set(["waiting", "downloading", "filehosting_waiting", "error"]);
 
 /**
- * What a removal does with the files. No source says it for a task that finishes, extracts or checks its hashes, for a
- * paused one with every byte (or whose byte count is missing), for one whose extraction failed after the download, nor
- * for a state the adapter does not know (cmeans/mcp-synology cd9b9c7, Synology's Web API guide; 2026-12-29).
+ * @param t one task
+ * @returns whether every byte is loaded, as far as the answer tells it
+ */
+function isComplete(t: DsTask): boolean {
+  const { size, done } = bytesOf(t);
+  return size !== null && done === size;
+}
+
+/**
+ * When Download Station removes a task the way core decision D-04 asks. It keeps the files of a finished task and
+ * discards what an unfinished one loaded (cmeans/mcp-synology cd9b9c7, spec `delete_download`; measured there with HTTP
+ * tasks only). A task that has every byte becomes a finished one, so its removal waits for that — but one that failed
+ * after the download stays as it is, and no source says what becomes of its files (also looked through 2026-12-29:
+ * Synology's Web API guide, py-synologydsm-api).
  *
  * @param t one task
- * @returns what becomes of its files, or undefined where no source says it
+ * @param deleteFiles the files go too
+ * @returns when it can be removed so
  */
-function filesOnRemoval(t: DsTask): "kept" | "discarded" | undefined {
-  const raw = rawStatus(t);
-  const loaded = nonNegative(asRecord(asRecord(t.row.additional).transfer).size_downloaded);
-  const detail = asText(asRecord(t.row.status_extra).error_detail);
-  if ((raw === "paused" && loaded === null) || (raw === "error" && detail.startsWith("extract_failed"))) {
-    return undefined;
+function removableAs(t: DsTask, deleteFiles: boolean): Removable {
+  const complete = isComplete(t);
+  const failed = t.status === "error";
+  if (failed && (complete || asText(asRecord(t.row.status_extra).error_detail).startsWith("extract_failed"))) {
+    return { never: "it is not known what Download Station does with the files of a download that failed once loaded" };
   }
-  return KEPT.has(raw) ? "kept" : DISCARDED.has(raw) ? "discarded" : undefined;
+  const finished = FINISHED.has(t.status);
+  if (finished || complete || PROCESSED.has(t.status)) {
+    if (deleteFiles) {
+      return { never: "Download Station does not delete the files of a finished download" };
+    }
+    return finished ? "now" : "waits";
+  }
+  if (bytesOf(t).done === null && !UNFINISHED.has(t.status)) {
+    return { never: "Download Station does not say yet how much of the download is loaded" };
+  }
+  return deleteFiles ? "now" : { never: "Download Station deletes what an unfinished download loaded" };
 }
 
 /**
@@ -49,9 +72,8 @@ function filesOnRemoval(t: DsTask): "kept" | "discarded" | undefined {
  * running and names no task (`create` answers success alone): while the pause holds, the next poll pauses the new
  * running tasks. Remove takes a task out of the list with `force_complete=false`: Download Station keeps a finished
  * task's files and discards an unfinished one's partial data (cmeans spec; measured on HTTP tasks only, loading on DSM
- * 7.1 to 7.4.1, paused on 7.1 and 7.2.2; with `force_complete` it depends on the source, cmeans #128 and #208). So a
- * removal is offered only where it is known what happens to the files, and only as the switch asks
- * ({@link filesOnRemoval}, core decisions D-04 and D-13).
+ * 7.1 to 7.4.1, paused on 7.1 and 7.2.2; with `force_complete` it depends on the source, cmeans #128 and #208). When a
+ * removal goes out and when it waits: {@link removableAs} (core decisions D-04 and D-13).
  */
 export class DsDriver implements ProgramDriver {
   public readonly type = "downloadstation";
@@ -80,6 +102,9 @@ export class DsDriver implements ProgramDriver {
   /** The tasks of the last list, by id. */
   private tasks = new Map<string, DsTask>();
 
+  /** Tasks the user removes that are not finished yet: no pause of the adapter holds them until they are gone. */
+  private readonly leaving = new Set<string>();
+
   /** Tasks the adapter paused, with the polls left in which one that runs again is paused once more. */
   private readonly watched = new Map<string, number>();
 
@@ -104,7 +129,7 @@ export class DsDriver implements ProgramDriver {
       );
       const again = await this.pauseAgain(tasks);
       const paused = await this.pause.observe(
-        new Set(tasks.filter(t => isRunning(t) && !again.has(t.id)).map(t => t.id)),
+        new Set(this.toHalt(tasks).filter(k => !again.has(k))),
         new Set(this.tasks.keys()),
         k => this.haltOne(k),
         (k, err) => this.debug(`downloadstation: ${k} not paused — ${errText(err)}`),
@@ -120,33 +145,49 @@ export class DsDriver implements ProgramDriver {
   /**
    * @param key the task id
    * @param deleteFiles the files go too
-   * @returns whether removing it reaches what core decision D-04 asks, as Download Station's last answer stands
+   * @returns when it can be removed as core decision D-04 asks, as Download Station's last answer stands
    */
-  public removable(key: string, deleteFiles: boolean): boolean {
-    return this.refusal(key, deleteFiles) === undefined;
+  public removable(key: string, deleteFiles: boolean): Removable {
+    const t = this.tasks.get(key);
+    return t ? removableAs(t, deleteFiles) : { never: "Download Station's last answer does not list this download" };
   }
 
   /**
-   * @param key the task id
-   * @param deleteFiles the files go too
-   * @returns why Download Station cannot remove the task as asked, or undefined
+   * A paused task with every byte finishes only when it goes on, so exactly this one is resumed — also while the adapter
+   * holds the program paused.
+   *
+   * @param key the task the user removes
    */
-  private refusal(key: string, deleteFiles: boolean): string | undefined {
+  public async prepareRemoval(key: string): Promise<void> {
+    const known = this.leaving.has(key);
+    this.leaving.add(key);
+    this.watched.delete(key);
     const t = this.tasks.get(key);
-    if (!t) {
-      return "Download Station's last answer does not list this download";
+    if (t?.status !== "paused" || !isComplete(t)) {
+      return;
     }
-    const files = filesOnRemoval(t);
-    if (!files) {
-      return "it is not known what Download Station does with the files of a download in this state";
+    try {
+      await this.each("resume", [key]);
+    } catch (err: unknown) {
+      if (!known) {
+        this.leaving.delete(key);
+      }
+      throw err;
     }
-    if (files === "kept" && deleteFiles) {
-      return "Download Station does not delete the files of a finished download";
+  }
+
+  /**
+   * @param tasks the tasks of one list
+   * @returns the ids the adapter's pause halts: what runs, but no task that goes on only to be removed — a failed one is
+   *   given up and no longer such a task
+   */
+  private toHalt(tasks: readonly DsTask[]): string[] {
+    for (const t of tasks) {
+      if (t.status === "error") {
+        this.leaving.delete(t.id);
+      }
     }
-    if (files === "discarded" && !deleteFiles) {
-      return "Download Station deletes what an unfinished download loaded";
-    }
-    return undefined;
+    return tasks.filter(t => isRunning(t) && !this.leaving.has(t.id)).map(t => t.id);
   }
 
   /** @param cmd the command */
@@ -162,13 +203,9 @@ export class DsDriver implements ProgramDriver {
         });
         return;
       case "remove": {
-        // without force_complete Download Station keeps a finished task's files and discards what an unfinished one
-        // loaded (cmeans spec `delete_download`) — a removal it cannot carry out as asked, or whose outcome for the
-        // files is not known, is refused (core decision D-13)
-        const refused = this.refusal(cmd.key, cmd.deleteFiles === true);
-        if (refused) {
-          throw new RefusedError(refused);
-        }
+        // without force_complete, which Download Station refuses for a finished task (error 405, cmeans #130)
+        refuseUnlessNow(this.removable(cmd.key, cmd.deleteFiles === true));
+        this.leaving.delete(cmd.key);
         await this.each("delete", [cmd.key], { force_complete: "false" });
         return;
       }
@@ -178,10 +215,7 @@ export class DsDriver implements ProgramDriver {
         await this.client.call("SYNO.DownloadStation.Task", "create", { uri: cmd.url.replace(/,/g, "\\,") });
         return;
       case "pauseAll":
-        await this.pause.pause(
-          (await this.list()).filter(isRunning).map(t => t.id),
-          keys => this.halt(keys),
-        );
+        await this.pause.pause(this.toHalt(await this.list()), keys => this.halt(keys));
         return;
       case "resumeAll":
         // not again: check the codes per id — Download Station names every id (recording task-resume-v1: 0 and 405),

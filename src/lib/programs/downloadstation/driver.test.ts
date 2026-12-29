@@ -3,7 +3,7 @@ import { startFixtureServer, type FixtureAnswer, type RecordedCall } from "../..
 import { loadFixture } from "../../../../test/helpers/fixtures";
 import { memoryPauseStore } from "../../core/emulated-pause";
 import { AuthError, ProtocolError, RefusedError, UnreachableError } from "../../core/errors";
-import type { ProgramConfig } from "../../core/model";
+import type { ProgramConfig, Removable } from "../../core/model";
 import { DsDriver } from "./driver";
 import { mapDsStatus, statusTable } from "./map";
 
@@ -198,6 +198,12 @@ describe("Download Station driver", () => {
     server = await dsServer(state);
     driver = new DsDriver(cfg(server.baseUrl), { ...timers, log, pauseStore: memoryPauseStore() });
   };
+  // the ids of every request with this method, in their order
+  const sentIds = (method: string): (string | null)[] =>
+    server.calls
+      .map(formOf)
+      .filter(f => f.get("method") === method)
+      .map(f => f.get("id"));
   afterEach(async () => {
     await driver.close();
     await server.close();
@@ -370,32 +376,55 @@ describe("Download Station driver", () => {
     expect(sent.find(f => f.get("method") === "create")?.get("uri")).toBe("http://example.com/a\\,b");
   });
 
-  it("offers and carries out a removal only where it is known what happens to the files (core decision D-13)", async () => {
+  it("says for every state when a removal reaches what the switch asks, and sends only what it can now (D-04, D-13)", async () => {
     const some = { size_downloaded: 25, speed_download: 5 };
     const all = { size_downloaded: 100, speed_download: 0 };
+    const none = undefined;
     const failed = (error_detail: string): Record<string, unknown> => ({ status_extra: { error_detail } });
-    // [raw status, its byte counts, more of the task, offered with the switch off, offered with it on]
-    const table: [string, Record<string, unknown> | undefined, Record<string, unknown>, boolean, boolean][] = [
-      ["finished", all, {}, true, false],
-      ["seeding", all, {}, true, false],
-      ["waiting", some, {}, false, true],
-      ["downloading", some, {}, false, true],
-      ["downloading", { ...some, speed_download: 0 }, {}, false, true],
-      ["downloading", { size_downloaded: 0, speed_download: 0 }, { size: 0 }, false, true],
-      ["paused", some, {}, false, true],
-      ["paused", { size_downloaded: 0 }, { size: 0 }, false, true],
-      ["filehosting_waiting", some, {}, false, true],
-      ["error", some, {}, false, true],
-      ["error", some, failed("broken_link"), false, true],
-      // nobody says what Download Station does with these
-      ["error", all, failed("extract_failed"), false, false],
-      ["error", all, failed("extract_failed_disk_full"), false, false],
-      ["paused", all, {}, false, false],
-      ["paused", undefined, {}, false, false],
-      ["finishing", all, {}, false, false],
-      ["extracting", all, {}, false, false],
-      ["hash_checking", some, {}, false, false],
-      ["captcha_needed", some, {}, false, false],
+    const keeps = { never: "Download Station does not delete the files of a finished download" };
+    const discards = { never: "Download Station deletes what an unfinished download loaded" };
+    const nobodyKnows = {
+      never: "it is not known what Download Station does with the files of a download that failed once loaded",
+    };
+    const noCount = { never: "Download Station does not say yet how much of the download is loaded" };
+    // [raw status, its byte counts, more of the task, with the switch off, with it on]
+    type Row = [string, Record<string, unknown> | undefined, Record<string, unknown>, Removable, Removable];
+    const table: Row[] = [
+      ["finished", all, {}, "now", keeps],
+      ["finished", none, {}, "now", keeps],
+      ["seeding", all, {}, "now", keeps],
+      ["finishing", all, {}, "waits", keeps],
+      ["finishing", none, {}, "waits", keeps],
+      ["extracting", all, {}, "waits", keeps],
+      ["paused", all, {}, "waits", keeps],
+      ["hash_checking", all, {}, "waits", keeps],
+      ["captcha_needed", all, {}, "waits", keeps],
+      ["waiting", all, {}, "waits", keeps],
+      ["downloading", all, {}, "waits", keeps],
+      ["brand_new", all, {}, "waits", keeps],
+      ["waiting", some, {}, discards, "now"],
+      ["waiting", none, {}, discards, "now"],
+      ["waiting", none, { size: 0 }, discards, "now"],
+      ["downloading", some, {}, discards, "now"],
+      ["downloading", { ...some, speed_download: 0 }, {}, discards, "now"],
+      ["downloading", { size_downloaded: 0, speed_download: 0 }, { size: 0 }, discards, "now"],
+      ["downloading", none, {}, discards, "now"],
+      ["paused", some, {}, discards, "now"],
+      ["paused", { size_downloaded: 0 }, { size: 0 }, discards, "now"],
+      ["filehosting_waiting", some, {}, discards, "now"],
+      ["filehosting_waiting", none, {}, discards, "now"],
+      ["hash_checking", some, {}, discards, "now"],
+      ["captcha_needed", some, {}, discards, "now"],
+      ["brand_new", some, {}, discards, "now"],
+      ["error", some, {}, discards, "now"],
+      ["error", some, failed("broken_link"), discards, "now"],
+      ["error", none, {}, discards, "now"],
+      ["error", all, {}, nobodyKnows, nobodyKnows],
+      ["error", all, failed("extract_failed"), nobodyKnows, nobodyKnows],
+      ["error", none, failed("extract_failed_disk_full"), nobodyKnows, nobodyKnows],
+      ["paused", none, {}, noCount, noCount],
+      ["hash_checking", none, {}, noCount, noCount],
+      ["brand_new", none, {}, noCount, noCount],
     ];
     const list = listOf("4.1-5012", "running");
     const tasks = table.map(([status, transfer, more], i) => ({
@@ -410,32 +439,163 @@ describe("Download Station driver", () => {
     }));
     await start({ list: { ...list, data: { ...list.data, tasks } } });
     await driver.poll();
-    for (const [i, [status, , more, off, on]] of table.entries()) {
-      for (const [deleteFiles, offered] of [
+    const sent: string[] = [];
+    for (const [i, [status, transfer, more, off, on]] of table.entries()) {
+      for (const [deleteFiles, expected] of [
         [false, off],
         [true, on],
       ] as const) {
-        const where = `${status} ${JSON.stringify(more)} deleteFiles=${deleteFiles}`;
-        expect(driver.removable(`dbid_${i}`, deleteFiles), where).toBe(offered);
+        const where = `${status} ${JSON.stringify({ transfer, ...more })} deleteFiles=${deleteFiles}`;
+        expect(driver.removable(`dbid_${i}`, deleteFiles), where).toEqual(expected);
         const outcome = await driver.command({ kind: "remove", key: `dbid_${i}`, deleteFiles }).then(
-          () => "sent",
+          () => "now",
           (err: unknown) => (err instanceof RefusedError ? err.message : String(err)),
         );
-        if (offered) {
-          expect(outcome, where).toBe("sent");
-        } else if (!off && !on) {
-          expect(outcome, where).toBe(
-            "it is not known what Download Station does with the files of a download in this state",
-          );
-        } else {
-          expect(outcome, where).toMatch(/^Download Station (deletes|does not delete) /);
+        expect(outcome, where).toBe(
+          expected === "waits"
+            ? "the program has not finished processing the download"
+            : typeof expected === "object"
+              ? expected.never
+              : expected,
+        );
+        if (expected === "now") {
+          sent.push(`dbid_${i}`);
         }
       }
     }
-    // one request per removal it offers
-    expect(server.calls.map(formOf).filter(f => f.get("method") === "delete")).toHaveLength(
-      table.reduce((n, [, , , off, on]) => n + Number(off) + Number(on), 0),
-    );
+    // one request per removal it can carry out now, none for the others
+    expect(sentIds("delete")).toEqual(sent);
+  });
+
+  describe("a removal that waits for Download Station (core decision D-04)", () => {
+    const FULL = { size: 100, additional: { transfer: { size_downloaded: 100, speed_download: 0 } } };
+    // lists dbid_1 with every byte in this state, dbid_2 as recorded
+    const lists = (status: string): void => {
+      const list = listOf("4.1-5012", "running");
+      list.data.tasks[0] = { ...list.data.tasks[0], ...FULL, status };
+      state.list = list;
+    };
+
+    it("resumes exactly the paused task the user removes, and no other state", async () => {
+      await start();
+      lists("paused");
+      await driver.poll();
+      await driver.prepareRemoval("dbid_1");
+      expect(sentIds("resume")).toEqual(["dbid_1"]);
+      for (const status of ["finishing", "extracting", "hash_checking"]) {
+        lists(status);
+        await driver.poll();
+        await driver.prepareRemoval("dbid_1");
+      }
+      expect(sentIds("resume")).toEqual(["dbid_1"]);
+      expect(sentIds("delete")).toEqual([]);
+    });
+
+    it("does not pause it again while the adapter holds everything paused, until it is removed", async () => {
+      await start();
+      await driver.poll();
+      await driver.command({ kind: "pauseAll" });
+      expect(sentIds("pause")).toEqual(["dbid_1"]);
+      lists("paused");
+      await driver.poll();
+      await driver.prepareRemoval("dbid_1");
+      // it runs on to its end: neither the pause that holds nor a pause sent again stops it
+      for (const status of ["waiting", "downloading", "finishing"]) {
+        lists(status);
+        await driver.poll();
+        expect(driver.removable("dbid_1", false), status).toBe("waits");
+        await driver.command({ kind: "pauseAll" });
+      }
+      expect(sentIds("pause")).toEqual(["dbid_1"]);
+      lists("finished");
+      const s = await driver.poll();
+      expect(s.status.paused).toBe(true);
+      expect(driver.removable("dbid_1", false)).toBe("now");
+      await driver.command({ kind: "remove", key: "dbid_1" });
+      expect(sentIds("delete")).toEqual(["dbid_1"]);
+    });
+
+    it("leaves one it removes from finishing on alone, and resumes it when it gets paused meanwhile", async () => {
+      await start();
+      await driver.poll();
+      // the adapter paused it, and Download Station went on with it all the same
+      await driver.command({ kind: "pause", key: "dbid_1" });
+      lists("finishing");
+      await driver.prepareRemoval("dbid_1");
+      await driver.poll();
+      await driver.command({ kind: "pauseAll" });
+      expect(sentIds("pause")).toEqual(["dbid_1"]);
+      expect(sentIds("resume")).toEqual([]);
+      lists("paused");
+      await driver.poll();
+      await driver.prepareRemoval("dbid_1");
+      expect(sentIds("resume")).toEqual(["dbid_1"]);
+      // it lost bytes in a check and loads them again: it is still on its way out
+      state.list = undefined;
+      await driver.poll();
+      expect(sentIds("pause")).toEqual(["dbid_1"]);
+      // paused without every byte it would load on, not finish
+      state.list = withStatus(listOf("4.1-5012", "running"), "dbid_1", "paused");
+      await driver.poll();
+      await driver.prepareRemoval("dbid_1");
+      expect(sentIds("resume")).toEqual(["dbid_1"]);
+    });
+
+    it("leaves it alone when everything is paused while its removal waits", async () => {
+      await start();
+      lists("paused");
+      await driver.poll();
+      await driver.prepareRemoval("dbid_1");
+      lists("downloading");
+      await driver.command({ kind: "pauseAll" });
+      const s = await driver.poll();
+      expect(s.status.paused).toBe(true);
+      expect(sentIds("pause")).toEqual([]);
+    });
+
+    it("pauses one that failed with everything else again when it is started anew", async () => {
+      await start();
+      await driver.poll();
+      await driver.command({ kind: "pauseAll" });
+      lists("paused");
+      await driver.poll();
+      await driver.prepareRemoval("dbid_1");
+      lists("error");
+      await driver.poll();
+      state.list = undefined;
+      await driver.poll();
+      expect(sentIds("pause")).toEqual(["dbid_1", "dbid_1"]);
+    });
+
+    it("leaves one on its way out alone when a later resume is refused", async () => {
+      await start();
+      await driver.poll();
+      await driver.command({ kind: "pauseAll" });
+      lists("finishing");
+      await driver.prepareRemoval("dbid_1");
+      lists("paused");
+      await driver.poll();
+      state.route = (_, f) => (f.get("method") === "resume" ? { status: 503, body: "" } : undefined);
+      await expect(driver.prepareRemoval("dbid_1")).rejects.toThrow(UnreachableError);
+      state.route = undefined;
+      lists("downloading");
+      await driver.poll();
+      expect(sentIds("pause")).toEqual(["dbid_1"]);
+    });
+
+    it("holds the task as before when Download Station refuses to resume it", async () => {
+      await start();
+      await driver.poll();
+      await driver.command({ kind: "pauseAll" });
+      lists("paused");
+      await driver.poll();
+      state.route = (_, f) => (f.get("method") === "resume" ? { status: 503, body: "" } : undefined);
+      await expect(driver.prepareRemoval("dbid_1")).rejects.toThrow(UnreachableError);
+      state.route = undefined;
+      lists("downloading");
+      await driver.poll();
+      expect(sentIds("pause")).toEqual(["dbid_1", "dbid_1"]);
+    });
   });
 
   it("pauses again a task whose pause came undone within two polls, and keeps the pause for everything", async () => {

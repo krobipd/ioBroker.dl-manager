@@ -18,6 +18,13 @@ export function startLine(rows: readonly ProgramRow[]): string {
 }
 
 /**
+ * @param name the download's name
+ * @returns what became of a removal the program is not ready for yet
+ */
+export const waitingLine = (name: string): string =>
+  `"${name}" is removed as soon as the program has finished processing the download`;
+
+/**
  * @param cmd a user's command
  * @param name the download's name for its key — the key itself while the program has not listed it
  * @returns what the command did, for the info line after it (a link without its credentials)

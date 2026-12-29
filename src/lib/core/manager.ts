@@ -8,7 +8,7 @@ import { objectPauseStore, type PauseObjectAdapter } from "./emulated-pause";
 import { objectRemovalStore } from "./own-removals";
 import { classify } from "./errors";
 import { programInfo } from "../programs/catalog";
-import { commandLine, startLine } from "./log-lines";
+import { commandLine, startLine, waitingLine } from "./log-lines";
 import { loginHint } from "./login-hint";
 import type { Command, DriverDeps, ProgramDriver, ProgramEntry } from "./model";
 import { redact } from "./redact";
@@ -334,7 +334,8 @@ export class ProgramManager {
       return;
     }
     const cmd = route.cmd.kind === "remove" ? this.removal(route.program, route.cmd.key) : route.cmd;
-    const what = commandLine(cmd, key => p.runner.lastSnapshot?.items.find(i => i.key === key)?.name ?? key);
+    const name = (key: string): string => p.runner.lastSnapshot?.items.find(i => i.key === key)?.name ?? key;
+    const what = commandLine(cmd, name);
     // the program's own pause, as the last poll read it — the user chose whether a new link ends it
     const resume =
       route.cmd.kind === "add" &&
@@ -345,8 +346,17 @@ export class ProgramManager {
       if (resume) {
         await p.runner.command({ kind: "resumeAll" });
       }
-      await p.runner.command(cmd);
-      this.a.log.info(`${route.program}: ${what}${resume ? " — resumed the program" : ""}`);
+      let done: string | null = `${what}${resume ? " — resumed the program" : ""}`;
+      if (cmd.kind === "remove") {
+        const became = await p.runner.remove(cmd);
+        // a second press on a removal that waits already changes nothing
+        done = became === "waits" ? waitingLine(name(cmd.key)) : became === "waiting" ? null : done;
+      } else {
+        await p.runner.command(cmd);
+      }
+      if (done !== null) {
+        this.a.log.info(`${route.program}: ${done}`);
+      }
       if (route.confirm) {
         // only write-only datapoints are confirmed here: a button falls back to false, `add` empties
         await this.a.setState(relId, { val: route.cmd.kind === "add" ? "" : false, ack: true });

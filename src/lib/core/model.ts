@@ -157,6 +157,13 @@ export interface ExtraDefinition {
   descKey?: I18nKey;
 }
 
+/**
+ * When removing a download reaches what core decision D-04 asks — it leaves the program's list, and its files go exactly
+ * when the switch says so: at once, once the program has finished processing it, or never as it stands, with the reason
+ * (core decision D-13).
+ */
+export type Removable = "now" | "waits" | { never: string };
+
 /** What every program implements. The core never names a program. */
 export interface ProgramDriver {
   /** Program type as in the registry (`qbittorrent`, `jdownloader`, …). */
@@ -170,10 +177,15 @@ export interface ProgramDriver {
   /** Sends a command; throws when the program refuses or does not support it. */
   command(cmd: Command): Promise<void>;
   /**
-   * Whether removing this download reaches what core decision D-04 asks — it leaves the program's list, and its files go
-   * exactly when `deleteFiles` says so — as the program's last answer stands; absent: always (core decision D-13).
+   * When this download can be removed as asked, as the program's last answer stands; absent: at once. The runner sends
+   * `remove` only at `now` and asks again after every poll while it `waits`; the driver refuses it otherwise.
    */
-  removable?(key: string, deleteFiles: boolean): boolean;
+  removable?(key: string, deleteFiles: boolean): Removable;
+  /**
+   * The user removes a download that `waits`: what the program needs to come to an end with it, never the removal itself —
+   * asked at the press and after every poll until it is removed. Absent: the program gets there on its own.
+   */
+  prepareRemoval?(key: string): Promise<void>;
   /** Releases connections and timers. */
   close(): Promise<void>;
   /**

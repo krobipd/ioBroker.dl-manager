@@ -111,12 +111,19 @@ it. The datapoints of the download are not part of it — the settings under _De
 A download its program cannot remove the way the switch says has no `remove` — it gets it back as soon as removing works
 again, for example once it has finished or the switch changed:
 
-| Program                 | What it cannot do                                                                                                                                                                                                                                          |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| aria2, pyLoad, rTorrent | delete files — their cards have no switch                                                                                                                                                                                                                  |
-| SABnzbd                 | delete the files of a finished download; remove a download while it post-processes it                                                                                                                                                                      |
-| NZBGet                  | delete the files of a finished download; keep the files of any other one, as soon as it has fetched its NZB; remove a download while it post-processes it                                                                                                  |
-| Download Station        | delete the files of a finished download; keep what an unfinished one loaded; remove a download while it finishes, extracts or checks it, after a failed extraction, or when it is fully loaded and paused — it is not known what happens to the files then |
+| Program                 | What it cannot do                                                                                                                                                                                                            |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| aria2, pyLoad, rTorrent | delete files — their cards have no switch                                                                                                                                                                                    |
+| SABnzbd                 | delete the files of a finished download or of one it post-processes                                                                                                                                                          |
+| NZBGet                  | delete the files of a finished download or of one it post-processes; keep the files of any other one, as soon as it has fetched its NZB                                                                                      |
+| Download Station        | delete the files of a fully loaded download; keep what an unfinished one loaded; remove a download that failed only after it was fully loaded, for example while extracting — it is not known what happens to the files then |
+
+While the program still processes a loaded download, the removal waits until it is done: at SABnzbd and NZBGet during
+post-processing, at Download Station while it finishes, extracts or checks it. A fully loaded download that is paused
+goes on at Download Station for this. Whether the files go too is decided by the switch as it stood at the press. The log names both, the waiting and the removal. If in the end the program cannot
+remove the download the way the switch says — for example because post-processing failed at NZBGet and it would delete the
+files — the download stays, and the log warns with the reason. After a restart of the adapter nothing waits any more;
+press `remove` again then.
 
 ## Deleting datapoints
 

@@ -72,7 +72,7 @@ export const isRunning = (t: DsTask): boolean => RUNS.has(t.status);
  * @param t one task
  * @returns its byte counts, null where the answer has none (a list without `transfer`, a size of 0 = not known yet)
  */
-function bytesOf(t: DsTask): { size: number | null; done: number | null } {
+export function bytesOf(t: DsTask): { size: number | null; done: number | null } {
   const transfer = asRecord(asRecord(t.row.additional).transfer);
   const size = sizeOf(t.row.size);
   const loaded = nonNegative(transfer.size_downloaded);

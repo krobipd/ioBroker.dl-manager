@@ -1099,6 +1099,41 @@ describe("ProgramManager — user writes", () => {
     expect(await sent(true, false)).toEqual([remove(true)]);
   });
 
+  it("says that a removal waits for the program, lets the button fall back, and says when it is done", async () => {
+    const b = { snapshot: snap(0, [item("aaaa11112222", "postprocessing")]) };
+    const w = world({ h1: b });
+    const m = w.manager();
+    await m.start([row("qbittorrent", "nas", "h1")]);
+    await flush();
+    const said = (): string[] => infos(w).filter(l => l.includes("name-aaaa11112222"));
+    const remove = "qbittorrent-nas.downloads.11112222.remove";
+    const press = async (): Promise<void> => {
+      await w.a.setState(remove, { val: true, ack: false });
+      await m.onUserWrite(remove, true);
+      await flush();
+      expect(w.a.states.get(`${NS}.${remove}`)).toMatchObject({ val: false, ack: true });
+    };
+    w.drivers[0].removable = () => "waits";
+    await press();
+    const waits =
+      'qbittorrent-nas: "name-aaaa11112222" is removed as soon as the program has finished processing the download';
+    expect([said(), w.drivers[0].commands]).toEqual([[waits], []]);
+    // a second press changes nothing
+    await press();
+    expect([said(), w.drivers[0].commands]).toEqual([[waits], []]);
+    // the switch at the press decides on the files, not the one of the moment the program is through
+    await m.apply([row("qbittorrent", "nas", "h1", { deleteFiles: true })]);
+    expect(w.drivers).toHaveLength(1);
+    w.drivers[0].removable = () => "now";
+    b.snapshot = snap(0, [item("aaaa11112222", "completed")]);
+    // a card change polls the program
+    await m.apply([row("qbittorrent", "nas", "h1", { deleteFiles: false })]);
+    await m.apply([row("qbittorrent", "nas", "h1", { deleteFiles: true })]);
+    await flush();
+    expect(w.drivers[0].commands).toEqual([{ kind: "remove", key: "aaaa11112222", deleteFiles: false }]);
+    expect(said()).toEqual([waits, `qbittorrent-nas: removed "name-aaaa11112222" from the program's list`]);
+  });
+
   it("takes a card's new choice over at the next removal, without starting its program anew", async () => {
     const w = world({ h1: { snapshot: snap(0, [item("aaaa11112222", "downloading")]) } });
     const m = w.manager();
@@ -1116,7 +1151,7 @@ describe("ProgramManager — user writes", () => {
     await m.start([row("qbittorrent", "nas", "h1", { id: "qbittorrent-nas" })]);
     await flush();
     // the program keeps the files of its downloads only
-    w.drivers[0].removable = (_key, deleteFiles) => !deleteFiles;
+    w.drivers[0].removable = (_key, deleteFiles) => (deleteFiles ? { never: "it deletes no files" } : "now");
     const remove = `${NS}.qbittorrent-nas.downloads.11112222.remove`;
     expect(w.a.objects.has(remove)).toBe(true);
     const polls = w.drivers[0].polls;

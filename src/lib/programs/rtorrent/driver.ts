@@ -1,8 +1,16 @@
 import { listIn } from "../../core/answer";
 import { errText } from "../../err-text";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
-import { ProtocolError, RefusedError } from "../../core/errors";
-import type { Capability, Command, DriverDeps, ProgramConfig, ProgramDriver, ProgramSnapshot } from "../../core/model";
+import { ProtocolError, refuseUnlessNow } from "../../core/errors";
+import type {
+  Capability,
+  Command,
+  DriverDeps,
+  ProgramConfig,
+  ProgramDriver,
+  ProgramSnapshot,
+  Removable,
+} from "../../core/model";
 import { asText } from "../../core/units";
 import { ProgramVersion } from "../../core/version";
 import { RtClient, type RpcCall } from "./client";
@@ -71,10 +79,10 @@ export class RtDriver implements ProgramDriver {
   /**
    * @param key the download
    * @param deleteFiles the files go too
-   * @returns whether removing it reaches what core decision D-04 asks: only without its files, which rTorrent keeps
+   * @returns when it can be removed as core decision D-04 asks: at once without its files, which rTorrent keeps
    */
-  public removable(key: string, deleteFiles: boolean): boolean {
-    return !deleteFiles;
+  public removable(key: string, deleteFiles: boolean): Removable {
+    return deleteFiles ? { never: "rTorrent deletes no files" } : "now";
   }
 
   /** @param cmd the command */
@@ -91,9 +99,7 @@ export class RtDriver implements ProgramDriver {
         // its own mark first (plugin erasedata, d.custom5) and its own server-side code removes them; over XML-RPC
         // only `execute.*` could, which rTorrent 0.16 refuses an untrusted caller: a removal that is to delete them
         // is refused
-        if (!this.removable(cmd.key, cmd.deleteFiles === true)) {
-          throw new RefusedError("rTorrent deletes no files");
-        }
+        refuseUnlessNow(this.removable(cmd.key, cmd.deleteFiles === true));
         await this.client.call("d.erase", cmd.key);
         return;
       case "add":

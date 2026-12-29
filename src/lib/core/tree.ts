@@ -11,6 +11,7 @@ import {
   type DownloadItem,
   type ExtraDefinition,
   type ProgramSnapshot,
+  type Removable,
   type Status,
 } from "./model";
 
@@ -61,8 +62,8 @@ export interface TreeDriver {
   readonly capabilities: ReadonlySet<Capability>;
   /** Program-specific datapoints. */
   readonly extras: readonly ExtraDefinition[];
-  /** Whether removing the download reaches what core decision D-04 asks (`ProgramDriver.removable`). */
-  removable?(key: string, deleteFiles: boolean): boolean;
+  /** When the download can be removed as core decision D-04 asks (`ProgramDriver.removable`). */
+  removable?(key: string, deleteFiles: boolean): Removable;
 }
 
 /** More download channels than this per program get a warning — unless the limit keeps them at or below it. */
@@ -355,8 +356,8 @@ export class ProgramTree {
     const id = this.ids.idFor(item.key);
     const ch = `${this.dev}.downloads.${id}`;
     const known = this.known.get(item.key);
-    // a download has its remove datapoint only while removing it reaches what core decision D-04 asks (D-13)
-    const removable = this.driver.removable?.(item.key, this.withFiles()) ?? true;
+    // a download has its remove datapoint while removing it reaches what core decision D-04 asks, now or later (D-13)
+    const removable = typeof (this.driver.removable?.(item.key, this.withFiles()) ?? "now") === "string";
     if (!known || !known.fresh) {
       await this.adapter.extendObject(ch, {
         type: "channel",

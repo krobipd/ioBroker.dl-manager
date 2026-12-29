@@ -59,9 +59,13 @@ the card of a program that can delete files. Off (the default): `remove` takes t
 the files stay on disk. On: the program also deletes what it loaded to disk for this download. Where a program cannot
 remove a download the way the switch says, that download has no `remove` until it can — Download Station, for example,
 discards the data of an unfinished task when it is removed, so with the switch off an unfinished task has no `remove`.
-Where it is not known what Download Station does with the files, `remove` is missing in both positions: while it finishes,
-extracts or checks a task, after a failed extraction, and for a fully loaded download that is paused — that one gets its
-`remove` as soon as you resume it.
+Where a download failed at Download Station only after it was fully loaded, for example while extracting, it is not known
+what happens to the files; there `remove` is missing in both positions.
+
+## I pressed `remove` and the download is still there
+
+The program still processes it, for example while extracting. The adapter removes it as soon as the program is done; the
+log says "is removed as soon as the program has finished processing the download" and then the line on the removal.
 
 ## A finished download stays in the object tree
 

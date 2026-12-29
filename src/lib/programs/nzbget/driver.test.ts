@@ -149,22 +149,24 @@ describe("NZBGet driver", () => {
 });
 
 /**
- * NZBGet with a queue of the test's own and an empty history; an edit answers false when it finds nothing.
+ * NZBGet with a queue and a history of the test's own; an edit answers false when it finds nothing.
  *
  * @param groups what `listgroups` lists
+ * @param history what `history` lists
  * @returns the running server and the edits it got, as `<action> <id>`
  */
 async function nzbQueue(
   groups: Record<string, unknown>[],
+  history: Record<string, unknown>[] = [],
 ): Promise<{ s: Awaited<ReturnType<typeof startFixtureServer>>; edits: string[] }> {
   const edits: string[] = [];
   const s = await startFixtureServer(call => {
     const { method, params } = JSON.parse(call.body) as { method: string; params: unknown[] };
     if (method === "editqueue") {
       edits.push(`${String(params[0])} ${String(params[2])}`);
-      return { body: { version: "1.1", id: 1, result: params[0] !== "HistoryDelete" } };
+      return { body: { version: "1.1", id: 1, result: params[0] !== "HistoryDelete" || history.length > 0 } };
     }
-    const result = { version: "26.3", status: {}, listgroups: groups, history: [] }[method];
+    const result = { version: "26.3", status: {}, listgroups: groups, history }[method];
     return { body: { version: "1.1", id: 1, result } };
   });
   return { s, edits };
@@ -179,7 +181,10 @@ describe("NZBGet removal out of the queue (core decisions D-04, D-13)", () => {
       const d = new NzbDriver(cfg(s.baseUrl), { ...timers, log });
       await d.poll();
       for (const key of ["1", "2", "3"]) {
-        expect([d.removable(key, false), d.removable(key, true)]).toEqual([false, true]);
+        expect([d.removable(key, false), d.removable(key, true)]).toEqual([
+          { never: "NZBGet keeps the files of an unfinished download only in its history" },
+          "now",
+        ]);
         await expect(d.command({ kind: "remove", key })).rejects.toThrow(
           new RefusedError("NZBGet keeps the files of an unfinished download only in its history"),
         );
@@ -191,7 +196,7 @@ describe("NZBGet removal out of the queue (core decisions D-04, D-13)", () => {
     }
   });
 
-  it("removes no job while NZBGet post-processes it — NZBGet would list it on", async () => {
+  it("sends nothing for a job while NZBGet post-processes it — NZBGet would list it on", async () => {
     const stages = statusTable.filter(([raw, status]) => raw.startsWith("q:") && status === "postprocessing");
     const { s, edits } = await nzbQueue(
       stages.map(([raw], i) => ({ NZBID: i + 1, Kind: "NZB", Status: raw.slice("q:".length) })),
@@ -200,15 +205,47 @@ describe("NZBGet removal out of the queue (core decisions D-04, D-13)", () => {
       const d = new NzbDriver(cfg(s.baseUrl), { ...timers, log });
       await d.poll();
       expect(stages.length).toBeGreaterThan(0);
+      const keeps = "NZBGet does not delete the files of a finished download";
       for (const [i, [raw]] of stages.entries()) {
-        for (const deleteFiles of [false, true]) {
-          expect(d.removable(String(i + 1), deleteFiles), raw).toBe(false);
-          await expect(d.command({ kind: "remove", key: String(i + 1), deleteFiles }), raw).rejects.toThrow(
-            new RefusedError("NZBGet removes no download while it post-processes it"),
-          );
-        }
+        const key = String(i + 1);
+        expect([d.removable(key, false), d.removable(key, true)], raw).toEqual(["waits", { never: keeps }]);
+        await expect(d.command({ kind: "remove", key }), raw).rejects.toThrow(
+          new RefusedError("the program has not finished processing the download"),
+        );
+        await expect(d.command({ kind: "remove", key, deleteFiles: true }), raw).rejects.toThrow(
+          new RefusedError(keeps),
+        );
       }
       expect(edits).toEqual([]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("removes a post-processed job out of the history once it succeeded, and not when it failed", async () => {
+    const groups: Record<string, unknown>[] = [
+      { NZBID: 1, Kind: "NZB", Status: "UNPACKING" },
+      { NZBID: 2, Kind: "NZB", Status: "REPAIRING" },
+    ];
+    const history: Record<string, unknown>[] = [];
+    const { s, edits } = await nzbQueue(groups, history);
+    try {
+      const d = new NzbDriver(cfg(s.baseUrl), { ...timers, log });
+      await d.poll();
+      expect([d.removable("1", false), d.removable("2", false)]).toEqual(["waits", "waits"]);
+      // NZBGet moves a job into the history under its NZBID (HistoryCoordinator.cpp AddToHistory)
+      groups.length = 0;
+      const done = { Kind: "NZB", DeleteStatus: "NONE", ParStatus: "SUCCESS", UnpackStatus: "SUCCESS" };
+      history.push(
+        { ...done, NZBID: 1, Status: "SUCCESS/ALL" },
+        { ...done, NZBID: 2, Status: "FAILURE/PAR", ParStatus: "FAILURE", UnpackStatus: "NONE" },
+      );
+      await d.poll();
+      const deletes = "NZBGet deletes the files of a deleted or failed download";
+      expect([d.removable("1", false), d.removable("2", false)]).toEqual(["now", { never: deletes }]);
+      await d.command({ kind: "remove", key: "1" });
+      await expect(d.command({ kind: "remove", key: "2" })).rejects.toThrow(new RefusedError(deletes));
+      expect(edits).toEqual(["HistoryDelete 1"]);
     } finally {
       await s.close();
     }
@@ -285,7 +322,7 @@ async function linkWorld(
   try {
     const d = new NzbDriver(cfg(s.baseUrl), { ...timers, setTimeout, log });
     await d.poll();
-    expect([d.removable("1", false), d.removable("1", true)]).toEqual([true, true]);
+    expect([d.removable("1", false), d.removable("1", true)]).toEqual(["now", "now"]);
     await test(d, world, edits, waits);
   } finally {
     await s.close();
@@ -299,7 +336,7 @@ describe("NZBGet removal of a link with the switch off (core decision D-04)", ()
     await linkWorld(async (d, world, edits, waits) => {
       world.groups = [{ ...LINK, Status }];
       await d.poll();
-      expect(d.removable("1", false)).toBe(true);
+      expect(d.removable("1", false)).toBe("now");
       world.onEdit = action => {
         world.groups = [];
         world.history = action === "GroupParkDelete" ? [DELETED_LINK] : [];

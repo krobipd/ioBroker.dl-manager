@@ -2,6 +2,7 @@ import { errText } from "../err-text";
 import { LogOnce } from "../log-once";
 import { classify, ProtocolError } from "./errors";
 import type { HttpTimers } from "./http";
+import { commandLine } from "./log-lines";
 import type { LoginHint } from "./login-hint";
 import {
   STATUSES,
@@ -29,6 +30,22 @@ export const BACKOFF_MAX_MS = 120_000;
 const STANDS: ReadonlySet<Status> = new Set<Status>(["paused", "completed", "failed"]);
 /** A download in one of these has nothing to resume. */
 const GOES_ON: ReadonlySet<Status> = new Set<Status>(STATUSES.filter(s => s !== "paused" && s !== "failed"));
+/** A download in one of these has come to its end: only now a removal that waits is decided. */
+const ENDED: ReadonlySet<Status> = new Set<Status>(["completed", "seeding", "failed"]);
+/** A waiting removal is forgotten once this many complete polls in a row list its download no more. */
+const FORGET_AFTER = 2;
+
+type RemoveCommand = Extract<Command, { kind: "remove" }>;
+
+/** A removal that waits for its program. */
+interface WaitingRemoval {
+  /** The removal as the user asked for it. */
+  readonly cmd: RemoveCommand;
+  /** Complete polls in a row that did not list the download. */
+  missed: number;
+  /** A failure was warned about — the next ones go to debug. */
+  warned: boolean;
+}
 
 /**
  * @param intervalMs the program's poll interval
@@ -81,6 +98,12 @@ export class ProgramRunner {
   private _lockedByAuth = false;
   private failures = 0;
   private _lastSnapshot: ProgramSnapshot | null = null;
+  /**
+   * The removals the user asked for while the program still processed the download (core decision D-04), by its key: each
+   * goes out as it was asked for, with the files or without, as soon as the program is through. Kept in memory only —
+   * after a restart the download is there to be removed again.
+   */
+  private readonly waiting = new Map<string, WaitingRemoval>();
 
   /**
    * @param id device id of the program, e.g. `qbittorrent-nas` (log prefix and problem key)
@@ -169,9 +192,7 @@ export class ProgramRunner {
    * @param cmd the command
    */
   public async command(cmd: Command): Promise<void> {
-    if (this._lockedByAuth) {
-      throw new Error(`${this.id}: the program refused the login — ${this.login.action}`);
-    }
+    this.needLogin();
     try {
       await this.driver.command(cmd);
     } catch (err: unknown) {
@@ -188,6 +209,42 @@ export class ProgramRunner {
       return;
     }
     void this.pollNow();
+  }
+
+  /**
+   * The user removes a download. While the program still processes it nothing is sent that removes it: the runner keeps
+   * the removal and looks again after every poll ({@link removeWaiting}). A press on one that waits asks the driver anew.
+   *
+   * @param cmd the removal
+   * @returns `removed`; `waits`: it follows as soon as the program is through; `waiting`: it was asked for before
+   */
+  public async remove(cmd: RemoveCommand): Promise<"removed" | "waits" | "waiting"> {
+    this.needLogin();
+    const when = this.driver.removable?.(cmd.key, cmd.deleteFiles === true) ?? "now";
+    const waited = this.waiting.has(cmd.key);
+    if (waited && when !== "now") {
+      return "waiting";
+    }
+    if (when !== "waits") {
+      await this.command(cmd);
+      this.waiting.delete(cmd.key);
+      return "removed";
+    }
+    this.waiting.set(cmd.key, { cmd, missed: 0, warned: false });
+    try {
+      await this.driver.prepareRemoval?.(cmd.key);
+    } catch (err: unknown) {
+      this.waiting.delete(cmd.key);
+      throw err;
+    }
+    void this.pollNow();
+    return "waits";
+  }
+
+  private needLogin(): void {
+    if (this._lockedByAuth) {
+      throw new Error(`${this.id}: the program refused the login — ${this.login.action}`);
+    }
   }
 
   /**
@@ -250,11 +307,54 @@ export class ProgramRunner {
       this._online = true;
       this.failures = 0;
       this.onChange(events, true);
+      await this.removeWaiting(snapshot);
     } catch (err: unknown) {
       this.failures++;
       await this.handle(err);
       if (!this.stopped) {
         this.onChange({ finished: [], failed: [], removedFromTree: 0, first: false }, false);
+      }
+    }
+  }
+
+  /**
+   * Removes every waiting download its program is through with. One that can be removed so no more (a job that failed in
+   * the end) is given up with the driver's reason; one that failed to go is tried again after the next poll.
+   *
+   * @param snapshot the poll that just ended
+   */
+  private async removeWaiting(snapshot: ProgramSnapshot): Promise<void> {
+    for (const [key, w] of this.waiting) {
+      if (this.stopped) {
+        return;
+      }
+      const item = snapshot.items.find(i => i.key === key);
+      if (!item) {
+        // a program that answers its queue and its history apart can miss a download that moves between the two — once
+        if (snapshot.complete && ++w.missed >= FORGET_AFTER) {
+          this.waiting.delete(key);
+        }
+        continue;
+      }
+      w.missed = 0;
+      const what = `${this.id}: ${commandLine(w.cmd, () => item.name)}`;
+      const when = this.driver.removable?.(key, w.cmd.deleteFiles === true) ?? "now";
+      try {
+        // a job that goes back to loading could be removed at once, but with what it has loaded
+        if (!ENDED.has(item.status) || when === "waits") {
+          await this.driver.prepareRemoval?.(key);
+        } else if (when === "now") {
+          await this.driver.command(w.cmd);
+          this.waiting.delete(key);
+          this.deps.log.info(what);
+          this.again = true;
+        } else {
+          this.waiting.delete(key);
+          this.deps.log.warn(`${what} failed — ${when.never}`);
+        }
+      } catch (err: unknown) {
+        this.deps.log[w.warned ? "debug" : "warn"](`${what} failed — ${redact(errText(err))}`);
+        w.warned = true;
       }
     }
   }

@@ -256,7 +256,7 @@ describe("SABnzbd details", () => {
 });
 
 describe("SABnzbd removal with or without the files (core decisions D-04 and D-13)", () => {
-  it("deletes the files of a queued and a failed job, keeps a completed one's, and removes none it post-processes", async () => {
+  it("deletes the files of a queued and a failed job, keeps a completed one's, and sends nothing for one it post-processes", async () => {
     const slot = (nzo_id: string, status: string): Record<string, unknown> => ({
       nzo_id,
       status,
@@ -292,8 +292,13 @@ describe("SABnzbd removal with or without the files (core decisions D-04 and D-1
         new RefusedError("SABnzbd does not delete the files of a finished download"),
       );
       // a job it post-processes it does not remove at all (postproc.py `delete`)
+      const keeps = "SABnzbd does not delete the files of a finished download";
+      expect([d.removable("pp", false), d.removable("pp", true)]).toEqual(["waits", { never: keeps }]);
       await expect(d.command({ kind: "remove", key: "pp" })).rejects.toThrow(
-        new RefusedError("SABnzbd removes no download while it post-processes it"),
+        new RefusedError("the program has not finished processing the download"),
+      );
+      await expect(d.command({ kind: "remove", key: "pp", deleteFiles: true })).rejects.toThrow(
+        new RefusedError(keeps),
       );
       await expect(d.command({ kind: "remove", key: "gone" })).rejects.toThrow(
         new RefusedError("SABnzbd's last answer does not list this download"),
@@ -313,6 +318,44 @@ describe("SABnzbd removal with or without the files (core decisions D-04 and D-1
         "history done -",
         "history bad -",
         "history wait -",
+      ]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it.each(["Completed", "Failed"])("removes a post-processed job out of the history once it is %s", async end => {
+    let status = "Extracting";
+    let last = 1;
+    const s = await startFixtureServer(call => {
+      const q = new URLSearchParams(call.query);
+      if (q.get("name")) {
+        return { body: { status: true } };
+      }
+      return q.get("mode") === "queue"
+        ? { body: { queue: { paused: false, slots: [] } } }
+        : {
+            body: {
+              history: {
+                last_history_update: last,
+                slots: [{ nzo_id: "SABnzbd_nzo_1", status, name: "job", bytes: 0 }],
+              },
+            },
+          };
+    });
+    try {
+      const d = new SabDriver(cfg(s.baseUrl), { ...timers, log });
+      await d.poll();
+      expect(d.removable("SABnzbd_nzo_1", false)).toBe("waits");
+      // the finished job keeps its nzo_id (database.py add_history_db)
+      status = end;
+      last = 2;
+      await d.poll();
+      expect(d.removable("SABnzbd_nzo_1", false)).toBe("now");
+      await d.command({ kind: "remove", key: "SABnzbd_nzo_1" });
+      const deletes = s.calls.map(c => new URLSearchParams(c.query)).filter(q => q.get("name") === "delete");
+      expect(deletes.map(q => `${q.get("mode")} ${q.get("value")} ${q.get("del_files") ?? "-"}`)).toEqual([
+        "history SABnzbd_nzo_1 -",
       ]);
     } finally {
       await s.close();

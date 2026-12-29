@@ -1,6 +1,14 @@
 import type { Mock } from "vitest";
-import { AuthError, ProtocolError, UnreachableError } from "./errors";
-import type { Command, DownloadItem, ProgramDriver, ProgramSnapshot } from "./model";
+import { AuthError, ProtocolError, RefusedError, UnreachableError } from "./errors";
+import {
+  STATUSES,
+  type Command,
+  type DownloadItem,
+  type ProgramDriver,
+  type ProgramSnapshot,
+  type Removable,
+  type Status,
+} from "./model";
 import {
   BACKOFF_MAX_MS,
   nextPollMs,
@@ -681,5 +689,283 @@ describe("ProgramRunner — result of a card change and the login warning", () =
     r.start();
     await flush();
     expect(titles).toEqual(["q-a: 401 — not asked again until its card changes"]);
+  });
+});
+
+describe("ProgramRunner: a removal that waits until the program has processed the download (core decision D-04)", () => {
+  const JOB: DownloadItem = {
+    key: "k",
+    name: "A name",
+    status: "postprocessing",
+    sizeBytes: 100,
+    doneBytes: 100,
+    speedBps: null,
+    etaSeconds: null,
+    error: "",
+  };
+
+  /** A program with one download, asked by a runner. */
+  interface World {
+    r: ProgramRunner;
+    /** The commands the driver got. */
+    commands: Command[];
+    /** What its driver did before the download was removed. */
+    prepared: string[];
+    lines: { level: string; msg: string }[];
+    /** What the driver says of the removal, what the program lists, and what the driver's two calls fail with. */
+    now: { when: Removable; list: DownloadItem[]; complete: boolean; prepare?: Error; command?: Error };
+    /** One poll and all that follows from it. */
+    poll: () => Promise<void>;
+    press: (deleteFiles?: boolean) => Promise<string>;
+    /** The program is through with the download, and the driver answers this. */
+    ends: (when?: Removable, status?: Status) => void;
+  }
+
+  async function world(): Promise<World> {
+    const now: World["now"] = { when: "waits", list: [JOB], complete: true };
+    const clock = new ManualClock();
+    const deps = makeDeps(clock);
+    const prepared: string[] = [];
+    const driver = makeDriver(() => Promise.resolve({ ...SNAP, items: now.list, complete: now.complete }));
+    driver.removable = () => now.when;
+    driver.prepareRemoval = key => {
+      prepared.push(key);
+      return now.prepare ? Promise.reject(now.prepare) : Promise.resolve();
+    };
+    driver.command = cmd => {
+      if (typeof now.when === "object") {
+        return Promise.reject(new RefusedError(now.when.never));
+      }
+      driver.commands.push(cmd);
+      return now.command ? Promise.reject(now.command) : Promise.resolve();
+    };
+    const r = new ProgramRunner("fake-a", driver, makeTree(), deps, 10_000, vi.fn());
+    r.start();
+    await flush();
+    const poll = async (): Promise<void> => {
+      await r.pollNow();
+      await flush();
+    };
+    const press = async (deleteFiles = false): Promise<string> => {
+      const said = await r.remove({ kind: "remove", key: "k", deleteFiles });
+      await flush();
+      return said;
+    };
+    const ends = (when: Removable = "now", status: Status = "completed"): void => {
+      Object.assign(now, { when, list: now.list.map(i => ({ ...i, status })) });
+    };
+    return { r, commands: driver.commands, prepared, lines: deps.lines, now, poll, press, ends };
+  }
+  const REMOVE: Command = { kind: "remove", key: "k", deleteFiles: false };
+  const loud = (w: World): string[] => w.lines.filter(l => l.level !== "debug").map(l => `${l.level}: ${l.msg}`);
+
+  it("removes at once what can be removed now", async () => {
+    const w = await world();
+    w.now.when = "now";
+    expect(await w.press()).toBe("removed");
+    expect([w.commands, w.prepared]).toEqual([[REMOVE], []]);
+    await w.poll();
+    expect(w.commands).toEqual([REMOVE]);
+  });
+
+  it("sends nothing while the program works on it, however often it polls, and removes it once as soon as it can", async () => {
+    const w = await world();
+    expect(await w.press()).toBe("waits");
+    await w.poll();
+    await w.poll();
+    expect([w.commands, loud(w)]).toEqual([[], []]);
+    w.ends();
+    await w.poll();
+    expect(w.commands).toEqual([REMOVE]);
+    expect(loud(w)).toEqual([`info: fake-a: removed "A name" from the program's list`]);
+    // it is forgotten: a program that lists it for a moment longer is not asked again
+    await w.poll();
+    expect(w.commands).toEqual([REMOVE]);
+  });
+
+  it("prepares the program at the press and after every poll until the download has ended", async () => {
+    const w = await world();
+    await w.press();
+    // the press, and the poll right after it
+    expect(w.prepared).toEqual(["k", "k"]);
+    await w.poll();
+    expect(w.prepared).toEqual(["k", "k", "k"]);
+    // paused with every byte it counts as completed, and the program still has to finish it
+    w.ends("waits");
+    await w.poll();
+    expect(w.prepared).toHaveLength(4);
+    w.ends();
+    await w.poll();
+    expect(w.prepared).toHaveLength(4);
+  });
+
+  it("decides only once the download has ended, whatever the driver says before", async () => {
+    // SABnzbd puts a job back into its queue to load more for the repair: there a removal takes its files along
+    for (const status of STATUSES) {
+      const ended = ["completed", "seeding", "failed"].includes(status);
+      const w = await world();
+      await w.press();
+      w.ends("now", status);
+      await w.poll();
+      expect(w.commands, status).toEqual(ended ? [REMOVE] : []);
+
+      const never = await world();
+      await never.press();
+      never.ends({ never: "it cannot" }, status);
+      await never.poll();
+      expect(loud(never), status).toHaveLength(ended ? 1 : 0);
+      never.ends();
+      await never.poll();
+      expect(never.commands, status).toEqual(ended ? [] : [REMOVE]);
+    }
+  });
+
+  it("reads the program again right after a removal that waited", async () => {
+    const w = await world();
+    await w.press();
+    w.ends();
+    const polls = (): number => w.lines.filter(l => l.msg.includes("polled")).length;
+    const before = polls();
+    await w.poll();
+    expect(polls()).toBe(before + 2);
+  });
+
+  it("gives up with the driver's reason when the program can remove it no more as asked", async () => {
+    const w = await world();
+    await w.press();
+    w.ends({ never: "it deletes the files of a failed download" }, "failed");
+    await w.poll();
+    expect(w.commands).toEqual([]);
+    const line = `warn: fake-a: removed "A name" from the program's list failed — it deletes the files of a failed download`;
+    expect(loud(w)).toEqual([line]);
+    // forgotten: nothing is sent when it could be removed later
+    w.ends();
+    await w.poll();
+    expect([w.commands, loud(w)]).toEqual([[], [line]]);
+  });
+
+  it("forgets a download two complete polls in a row do not list, and no sooner", async () => {
+    // [what the polls after the press list: the download, nothing, or nothing in an incomplete answer; still kept]
+    const table: [string, boolean][] = [
+      ["nothing", true],
+      ["nothing incomplete incomplete", true],
+      ["nothing listed nothing", true],
+      ["incomplete incomplete incomplete", true],
+      ["nothing nothing", false],
+      ["nothing incomplete nothing", false],
+    ];
+    for (const [polls, kept] of table) {
+      const w = await world();
+      await w.press();
+      for (const poll of polls.split(" ")) {
+        Object.assign(w.now, { list: poll === "listed" ? [JOB] : [], complete: poll !== "incomplete" });
+        await w.poll();
+      }
+      Object.assign(w.now, { list: [JOB], complete: true });
+      w.ends();
+      await w.poll();
+      expect(w.commands, polls).toEqual(kept ? [REMOVE] : []);
+      expect(loud(w).filter(l => l.startsWith("warn"))).toEqual([]);
+    }
+  });
+
+  it("changes nothing at a second press while the program works on it", async () => {
+    const w = await world();
+    expect([await w.press(), await w.press(true)]).toEqual(["waits", "waiting"]);
+    w.now.when = { never: "not with its files" };
+    expect(await w.press(true)).toBe("waiting");
+    w.ends();
+    await w.poll();
+    expect(w.commands).toEqual([REMOVE]);
+  });
+
+  it("removes at once at a second press when the program can by then, and only once", async () => {
+    const w = await world();
+    await w.press();
+    w.now.when = "now";
+    expect(await w.press()).toBe("removed");
+    expect(w.commands).toEqual([REMOVE]);
+    w.ends();
+    await w.poll();
+    expect(w.commands).toEqual([REMOVE]);
+  });
+
+  it("keeps the removal when the one a second press sent fails", async () => {
+    const w = await world();
+    await w.press();
+    Object.assign(w.now, { when: "now", command: new ProtocolError("not yet") });
+    await expect(w.press()).rejects.toThrow("not yet");
+    w.now.command = undefined;
+    w.ends();
+    await w.poll();
+    expect(w.commands).toEqual([REMOVE, REMOVE]);
+  });
+
+  it("remembers nothing when the program refuses what the removal needs first", async () => {
+    const w = await world();
+    w.now.prepare = new ProtocolError("not resumed");
+    await expect(w.press()).rejects.toThrow("not resumed");
+    w.ends();
+    await w.poll();
+    expect(w.commands).toEqual([]);
+  });
+
+  it("removes it with or without its files as it was asked for at the press", async () => {
+    for (const deleteFiles of [false, true]) {
+      const w = await world();
+      await w.press(deleteFiles);
+      await w.press(!deleteFiles);
+      w.ends();
+      await w.poll();
+      expect(w.commands).toEqual([{ ...REMOVE, deleteFiles }]);
+    }
+  });
+
+  it("tries a removal that failed again after every poll, and warns once", async () => {
+    const w = await world();
+    await w.press();
+    w.now.prepare = new UnreachableError("gone away");
+    await w.poll();
+    const line = `warn: fake-a: removed "A name" from the program's list failed — gone away`;
+    expect(loud(w)).toEqual([line]);
+    w.ends();
+    w.now.command = new UnreachableError("still away");
+    await w.poll();
+    await w.poll();
+    expect([w.commands, loud(w)]).toEqual([[REMOVE, REMOVE], [line]]);
+    expect(w.r.online).toBe(true);
+    w.now.command = undefined;
+    await w.poll();
+    await w.poll();
+    expect(w.commands).toEqual([REMOVE, REMOVE, REMOVE]);
+    expect(loud(w)).toEqual([line, `info: fake-a: removed "A name" from the program's list`]);
+  });
+
+  it("sends nothing any more once the adapter stops", async () => {
+    const w = await world();
+    await w.press();
+    w.ends();
+    const polled = w.r.pollNow();
+    await Promise.all([polled, w.r.stop()]);
+    expect(w.commands).toEqual([]);
+  });
+
+  it("removes no second one once the adapter stops during the first", async () => {
+    const w = await world();
+    w.now.list = [JOB, { ...JOB, key: "l" }];
+    await w.press();
+    await w.r.remove({ ...REMOVE, key: "l" });
+    await flush();
+    const driver = (w.r as unknown as { driver: ProgramDriver }).driver;
+    let stopped: Promise<void> | undefined;
+    driver.command = cmd => {
+      w.commands.push(cmd);
+      stopped = w.r.stop();
+      return Promise.resolve();
+    };
+    w.ends();
+    await w.poll();
+    await stopped;
+    expect(w.commands).toEqual([REMOVE]);
   });
 });

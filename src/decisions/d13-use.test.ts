@@ -1032,7 +1032,7 @@ class DsClient {
           loading: "downloading",
           queued: "waiting",
           stopped: "paused",
-          finished: "paused",
+          finished: "finished",
           failed: "error",
         }),
         status_extra: { error_detail: "Disk full" },

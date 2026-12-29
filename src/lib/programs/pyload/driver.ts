@@ -1,7 +1,15 @@
 import { errText } from "../../err-text";
-import { ProtocolError, RefusedError } from "../../core/errors";
+import { ProtocolError, refuseUnlessNow } from "../../core/errors";
 import { ProgramVersion } from "../../core/version";
-import type { Capability, Command, ProgramDriver, ProgramSnapshot, DriverDeps, ProgramConfig } from "../../core/model";
+import type {
+  Capability,
+  Command,
+  ProgramDriver,
+  ProgramSnapshot,
+  DriverDeps,
+  ProgramConfig,
+  Removable,
+} from "../../core/model";
 import { PyClient } from "./client";
 import { toSnapshot } from "./map";
 import { asText, num, toKiB } from "../../core/units";
@@ -79,10 +87,10 @@ export class PyDriver implements ProgramDriver {
   /**
    * @param key the download
    * @param deleteFiles the files go too
-   * @returns whether removing it reaches what core decision D-04 asks: only without its files, which pyLoad keeps
+   * @returns when it can be removed as core decision D-04 asks: at once without its files, which pyLoad keeps
    */
-  public removable(key: string, deleteFiles: boolean): boolean {
-    return !deleteFiles;
+  public removable(key: string, deleteFiles: boolean): Removable {
+    return deleteFiles ? { never: "pyLoad deletes no files" } : "now";
   }
 
   /** @param cmd the command */
@@ -91,9 +99,7 @@ export class PyDriver implements ProgramDriver {
       case "remove":
         // only the list entry — pyLoad keeps the files (file_manager.py `remove_package`): a removal that is to delete
         // them is refused
-        if (!this.removable(cmd.key, cmd.deleteFiles === true)) {
-          throw new RefusedError("pyLoad deletes no files");
-        }
+        refuseUnlessNow(this.removable(cmd.key, cmd.deleteFiles === true));
         await this.client.post("delete_packages", { package_ids: [Number(cmd.key)] });
         return;
       case "add": {

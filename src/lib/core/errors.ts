@@ -1,3 +1,5 @@
+import type { Removable } from "./model";
+
 /** The program refused the login. The runner asks it no more until the configuration changes. */
 export class AuthError extends Error {}
 
@@ -12,6 +14,15 @@ export class ProtocolError extends Error {}
  * reach is not offered there) — the command is not confirmed, a warning says why.
  */
 export class RefusedError extends Error {}
+
+/** @param removable when the program can remove a download as asked — everything but `now` is refused */
+export function refuseUnlessNow(removable: Removable): void {
+  if (removable !== "now") {
+    throw new RefusedError(
+      removable === "waits" ? "the program has not finished processing the download" : removable.never,
+    );
+  }
+}
 
 /** What the runner and the connection test tell apart; a protocol error is an `other` like any unexpected one. */
 export type ErrorKind = "auth" | "unreachable" | "other";

@@ -1,5 +1,5 @@
 import { recordsIn } from "../../core/answer";
-import { ProtocolError, RefusedError } from "../../core/errors";
+import { ProtocolError, refuseUnlessNow } from "../../core/errors";
 import { ProgramVersion } from "../../core/version";
 import type {
   Capability,
@@ -9,6 +9,7 @@ import type {
   ProgramSnapshot,
   DriverDeps,
   ProgramConfig,
+  Removable,
 } from "../../core/model";
 import { RETRY_EXTRA } from "../retry-extra";
 import { NzbClient } from "./client";
@@ -18,9 +19,12 @@ import { asText, toKiB } from "../../core/units";
 /**
  * The states of a queued job a removal reaches. In every other one NZBGet post-processes it: the job has its `PostInfo`
  * (XmlRpc.cpp `DetectStatus`), and with it no delete action takes it out of the queue (PrePostProcessor.cpp
- * `DownloadQueueUpdate`, NZBGet 24.8 and 26.3).
+ * `DownloadQueueUpdate`, NZBGet 24.8 and 26.3): the removal waits until the job stands in the history, where it keeps its
+ * NZBID (HistoryCoordinator.cpp `AddToHistory`).
  */
 const REMOVABLE: ReadonlySet<string> = new Set(["QUEUED", "PAUSED", "DOWNLOADING", "FETCHING"]);
+
+const KEEPS_FINISHED = "NZBGet does not delete the files of a finished download";
 
 /** How often a removed link is looked for in NZBGet's lists, and how long the driver waits between. */
 const PARK_ATTEMPTS = 5;
@@ -117,29 +121,29 @@ export class NzbDriver implements ProgramDriver {
    * @param key the NZBID
    * @param deleteFiles the files go too
    * @param lists NZBGet's lists
-   * @returns the edit actions, or why NZBGet cannot remove the job as asked
+   * @returns the edit actions, or when else NZBGet can remove the job as asked
    */
   private removal(
     key: string,
     deleteFiles: boolean,
     lists: Lists,
-  ): { actions: readonly string[] } | { refused: string } {
+  ): { actions: readonly string[] } | Exclude<Removable, "now"> {
     const job = lists.queue.get(key);
     if (job) {
       if (!REMOVABLE.has(asText(job.Status))) {
-        return { refused: "NZBGet removes no download while it post-processes it" };
+        return deleteFiles ? { never: KEEPS_FINISHED } : "waits";
       }
       if (isLink(job)) {
         return { actions: [deleteFiles ? "GroupFinalDelete" : "GroupParkDelete", "HistoryDelete"] };
       }
       if (!deleteFiles) {
-        return { refused: "NZBGet keeps the files of an unfinished download only in its history" };
+        return { never: "NZBGet keeps the files of an unfinished download only in its history" };
       }
       return { actions: ["GroupFinalDelete"] };
     }
     const entry = lists.history.get(key);
     if (!entry) {
-      return { refused: "NZBGet's last answer does not list this download" };
+      return { never: "NZBGet's last answer does not list this download" };
     }
     if (asText(entry.Kind) === "NZB") {
       const deletesFolder =
@@ -147,10 +151,10 @@ export class NzbDriver implements ProgramDriver {
         asText(entry.ParStatus) === "FAILURE" ||
         ["FAILURE", "PASSWORD"].includes(asText(entry.UnpackStatus));
       if (deletesFolder && !deleteFiles) {
-        return { refused: "NZBGet deletes the files of a deleted or failed download" };
+        return { never: "NZBGet deletes the files of a deleted or failed download" };
       }
       if (!deletesFolder && deleteFiles) {
-        return { refused: "NZBGet does not delete the files of a finished download" };
+        return { never: KEEPS_FINISHED };
       }
     }
     return { actions: ["HistoryDelete"] };
@@ -159,10 +163,11 @@ export class NzbDriver implements ProgramDriver {
   /**
    * @param key the NZBID
    * @param deleteFiles the files go too
-   * @returns whether removing it reaches what core decision D-04 asks, as NZBGet's last answer stands
+   * @returns when it can be removed as core decision D-04 asks, as NZBGet's last answer stands
    */
-  public removable(key: string, deleteFiles: boolean): boolean {
-    return "actions" in this.removal(key, deleteFiles, this.lists);
+  public removable(key: string, deleteFiles: boolean): Removable {
+    const removal = this.removal(key, deleteFiles, this.lists);
+    return typeof removal === "object" && "actions" in removal ? "now" : removal;
   }
 
   /**
@@ -210,8 +215,8 @@ export class NzbDriver implements ProgramDriver {
         // a link may have become a job since the last poll
         const reread = !deleteFiles && isLink(this.lists.queue.get(cmd.key));
         const removal = this.removal(cmd.key, deleteFiles, reread ? await this.readLists() : this.lists);
-        if ("refused" in removal) {
-          throw new RefusedError(removal.refused);
+        if (removal === "waits" || "never" in removal) {
+          return refuseUnlessNow(removal);
         }
         for (const action of removal.actions) {
           // an action that finds nothing answers false and is no failure

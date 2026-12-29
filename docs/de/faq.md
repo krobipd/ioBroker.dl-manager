@@ -64,9 +64,13 @@ oder auf der Karte eines Programms, das Dateien löschen kann. Aus (Vorgabe): `r
 Programms, die Dateien bleiben erhalten. An: das Programm löscht auch, was es für diesen Download geladen hat. Kann ein
 Programm einen Download nicht so entfernen, wie der Schalter sagt, hat dieser Download kein `remove`, bis es geht —
 Download Station etwa verwirft beim Entfernen die Daten einer unfertigen Aufgabe, also hat eine unfertige Aufgabe bei
-Schalter aus kein `remove`. Ist nicht bekannt, was Download Station mit den Dateien macht, fehlt `remove` in beiden
-Stellungen: während es eine Aufgabe abschließt, entpackt oder prüft, nach einem gescheiterten Entpacken und bei einem
-vollständig geladenen Download, der angehalten ist — der bekommt sein `remove`, sobald du ihn fortsetzt.
+Schalter aus kein `remove`. Ist ein Download bei Download Station erst nach dem vollständigen Laden gescheitert, etwa beim
+Entpacken, ist nicht bekannt, was mit den Dateien geschieht; dort fehlt `remove` in beiden Stellungen.
+
+## Ich habe `remove` gedrückt, und der Download steht noch da
+
+Das Programm verarbeitet ihn noch, etwa beim Entpacken. Der Adapter entfernt ihn, sobald es damit fertig ist; im Log steht
+„is removed as soon as the program has finished processing the download“ und danach die Zeile über das Entfernen.
 
 ## Ein fertiger Download bleibt im Objektbaum
 
