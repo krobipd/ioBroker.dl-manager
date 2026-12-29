@@ -10,7 +10,6 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { ITEM_DATAPOINTS, PROGRAM_DATAPOINTS } from "../lib/core/datapoints";
 import { ProtocolError, RefusedError } from "../lib/core/errors";
@@ -104,9 +103,8 @@ type Settings = Record<string, unknown>;
 const { DownloadManagerAdapter } = mainModule as unknown as {
   DownloadManagerAdapter: new (options: object, find: (type: string) => ProgramEntry | undefined) => Instance;
 };
-const read = (file: string): unknown => JSON.parse(readFileSync(join(process.cwd(), file), "utf8"));
 /** The settings of a new instance. */
-const { native } = read("io-package.json") as { native: Settings };
+const { native } = JSON.parse(readFileSync(join(process.cwd(), "io-package.json"), "utf8")) as { native: Settings };
 
 /** Lets everything under way end. */
 const settle = async (): Promise<void> => {
@@ -143,12 +141,15 @@ class World {
   downloads = new Map<string, Situation>();
   /** The downloads whose files are on the disk. */
   files = new Set<string>();
+  /** The downloads the user has qBittorrent load whatever its queue says. */
+  forced = new Set<string>();
   held = false;
   qbVersion = "v5.3.1";
 
   set(...downloads: Situation[]): void {
     this.downloads = new Map(downloads.map((s, i) => [String(i + 1), s]));
     this.files = new Set(this.downloads.keys());
+    this.forced.clear();
     this.held = false;
   }
 
@@ -188,6 +189,13 @@ class World {
       if (files) {
         this.files.delete(k);
       }
+    }
+  }
+
+  /** @param key a failed download the program loads again, behind the ones it loads */
+  again(key: string): void {
+    if (this.downloads.get(key) === "failed") {
+      this.downloads.set(key, "queued");
     }
   }
 
@@ -346,7 +354,7 @@ class QbClient {
         });
         const times = { eta: f.eta, added_on: ADDED_S, completion_on: FINISHED_S };
         const bytes = { size: f.size, completed: f.done, dlspeed: f.down, upspeed: UP, ratio: f.ratio };
-        return [f.key, { name: f.key, state, ...bytes, ...times }];
+        return [f.key, { name: f.key, state, ...bytes, ...times, force_start: world.forced.has(f.key) }];
       }),
     );
     // before 5.3 there is no session to pause, neither in the answer nor as a command
@@ -364,6 +372,8 @@ class QbClient {
       world.start(...keys);
     } else if (method === "torrents/delete") {
       world.remove(params.deleteFiles === "true", ...keys);
+    } else if (method === "torrents/setForceStart") {
+      keys.forEach(k => world.forced[params.value === "true" ? "add" : "delete"](k));
     } else if (method === "torrents/add") {
       world.add(params.stopped === "true");
     } else if (method === "transfer/pauseSession" || method === "transfer/resumeSession") {
@@ -513,6 +523,8 @@ class SabClient {
     if (name === "delete") {
       // the files of a finished job stay whatever is asked (api.py, history delete)
       world.remove(params.del_files === "1" && world.downloads.get(value) !== "finished", value);
+    } else if (mode === "retry") {
+      world.again(value);
     } else if (mode === "addurl") {
       world.add();
     } else if (mode === "queue" && name) {
@@ -613,7 +625,9 @@ class NzbClient {
         const own = keys.map(String);
         if (action === "GroupPause" || action === "GroupResume") {
           world[action === "GroupPause" ? "stop" : "start"](...own);
-        } else {
+        } else if (action === "HistoryRedownload") {
+          own.forEach(k => world.again(k));
+        } else if (action.endsWith("Delete")) {
           // out of the history go only the files of a failed job
           world.remove(action === "GroupFinalDelete" || world.downloads.get(own[0]) === "failed", ...own);
         }
@@ -1392,36 +1406,6 @@ class Same {
   }
 }
 
-/** A field of the settings page. */
-interface Item {
-  type: string;
-  hidden?: unknown;
-  options?: { value: unknown }[];
-  min?: number;
-  max?: number;
-}
-
-/** The values core decision D-06 names for a setting — they stand also when the settings page does not offer them. */
-const NAMED: Readonly<Record<string, readonly unknown[]>> = { treeScope: ["all", "withoutCompleted", "unfinished"] };
-
-/**
- * @param key the setting
- * @param now the value of a new instance
- * @param item the setting's field on the settings page, if it has one
- * @returns the other values the user can give it
- */
-function otherValues(key: string, now: unknown, item: Item | undefined): unknown[] {
-  if (typeof now === "number" || item?.type === "number") {
-    const [min, max] = [item?.min ?? 0, item?.max ?? 1000];
-    return [min, min + 1, max].filter(v => v !== now);
-  }
-  const choices = [...(NAMED[key] ?? []), ...(item?.options ?? []).map(o => o.value)];
-  if (choices.length) {
-    return [...new Set(choices)].filter(v => v !== now);
-  }
-  return typeof now === "string" ? [`1${now}`] : item === undefined || item.type === "checkbox" ? [now !== true] : [];
-}
-
 /** Something the user does at a program, by the datapoints it takes. */
 interface Deed {
   name: string;
@@ -1432,6 +1416,8 @@ interface Deed {
    * and the value.
    */
   writes: [string, ioBroker.StateValue][];
+  /** After them every writable datapoint that is none of the core's, at each download. */
+  own?: true;
 }
 const LINK = "http://192.0.2.9/file";
 const DEEDS: readonly Deed[] = [
@@ -1472,42 +1458,65 @@ const DEEDS: readonly Deed[] = [
       ["paused", false],
     ],
   },
+  { name: "use the datapoints of its own", downloads: ["loading", "failed"], writes: [], own: true },
 ];
-/** What the user sees at a program, and what stands in it. */
+/** The datapoints the core gives a program and a download. */
+const CORE = [PROGRAM_DATAPOINTS, ITEM_DATAPOINTS].map(defs => new Set(defs.map(d => d.id)));
+/** What the user sees at a program after a step, and what stands in it. */
 interface Result {
+  /** What was written. */
+  step: string;
   seen: Seen;
   stands: ReturnType<World["stands"]>;
 }
-const known = new Map<string, Result[] | undefined>();
+
+/**
+ * @param p a program
+ * @returns every writable datapoint that is none of the core's: its id, its value type and what the step is called
+ */
+function ownDatapoints(p: Program): { id: string; type: string | undefined; step: string }[] {
+  const channels = [...p.a.objects].filter(
+    ([id, o]) => id.startsWith(`${p.device}.downloads.`) && o.type === "channel",
+  );
+  return [...p.a.objects].flatMap(([id, o]) => {
+    if (o.type !== "state" || !o.common.write || !id.startsWith(`${p.device}.`)) {
+      return [];
+    }
+    const [channel, of] = channels.find(([at]) => id.startsWith(`${at}.`)) ?? [p.device];
+    const own = id.slice(channel.length + 1);
+    const step = `${own} of ${of ? (of.common.name as string) : "the program"}`;
+    return CORE[of ? 1 : 0].has(own) ? [] : [{ id, type: o.common.type, step }];
+  });
+}
 
 /**
  * @param c a program
  * @param deed what the user does there
- * @param settings the instance's settings that are not a new instance's
  * @returns what comes of it after every step, undefined where the program does not offer it
  */
-async function done(c: Case, deed: Deed, settings: Settings = {}): Promise<Result[] | undefined> {
-  const id = JSON.stringify([c.name, deed.name, settings]);
-  if (!known.has(id)) {
-    const p = await open(c, deed.downloads, settings);
-    const results = [{ seen: seen(p), stands: world.stands() }];
-    let offered = true;
-    for (const [where, value] of deed.writes) {
-      const at = where.startsWith("2.")
-        ? `${channelOf(p, "2")}${where.slice(1)}`
-        : where.startsWith("all.")
-          ? `${p.a.namespace}.summary${where.slice(3)}`
-          : `${p.device}.${where}`;
-      // the switch over all programs works where the program has one of its own
-      offered &&= p.a.objects.has(where.startsWith("all.") ? `${p.device}.paused` : at);
-      if (offered) {
-        await write(p, at, value);
-        results.push({ seen: seen(p), stands: world.stands() });
-      }
+async function done(c: Case, deed: Deed): Promise<Result[] | undefined> {
+  const p = await open(c, deed.downloads);
+  const results = [{ step: "before", seen: seen(p), stands: world.stands() }];
+  for (const [where, value] of deed.writes) {
+    const at = where.startsWith("2.")
+      ? `${channelOf(p, "2")}${where.slice(1)}`
+      : where.startsWith("all.")
+        ? `${p.a.namespace}.summary${where.slice(3)}`
+        : `${p.device}.${where}`;
+    // the switch over all programs works where the program has one of its own
+    if (!p.a.objects.has(where.startsWith("all.") ? `${p.device}.paused` : at)) {
+      return undefined;
     }
-    known.set(id, offered ? results : undefined);
+    await write(p, at, value);
+    results.push({ step: `${results.length}. ${where}`, seen: seen(p), stands: world.stands() });
   }
-  return known.get(id);
+  for (const { id, type, step } of deed.own ? ownDatapoints(p) : []) {
+    if (p.a.objects.has(id)) {
+      await write(p, id, type === "boolean" ? true : type === "number" ? 1 : "1");
+      results.push({ step, seen: seen(p), stands: world.stands() });
+    }
+  }
+  return results;
 }
 
 /**
@@ -1519,12 +1528,12 @@ async function done(c: Case, deed: Deed, settings: Settings = {}): Promise<Resul
  * @param results what came of it
  */
 function compare(same: Same, c: Case, what: string, results: readonly Result[]): void {
-  results.forEach((r, step) => {
+  for (const r of results) {
     for (const [at, value] of Object.entries(r.seen)) {
-      same.check(c.name, `${what}, step ${step}: ${at}`, value);
+      same.check(c.name, `${what}, ${r.step}: ${at}`, value);
     }
-    same.check(c.name, `${what}, step ${step}: what stands in the program`, r.stands);
-  });
+    same.check(c.name, `${what}, ${r.step}: what stands in the program`, r.stands);
+  }
 }
 
 // One case per program or deed: each starts the adapter many times, and a case beyond its time limit runs on and
@@ -1560,33 +1569,4 @@ describe("D-13 what the user does has the same result at every program", () => {
       }
     }
   });
-
-  const { items } = read("admin/jsonConfig.json") as { items: Record<string, Item> };
-  const settings = [...new Set([...Object.keys(native), ...Object.keys(items), "addResumes"])].flatMap(key =>
-    otherValues(key, native[key], items[key]).flatMap(value => DEEDS.map(deed => ({ key, value, deed }))),
-  );
-  it.each(settings)(
-    "offers the setting $key on the settings page if it changes what the downloads do, and it works at no program alone: $value, $deed.name",
-    async ({ key, value, deed }) => {
-      const same = new Same();
-      let works = false;
-      for (const c of CASES) {
-        const before = await done(c, deed);
-        const after = await done(c, deed, { [key]: value });
-        // what a program cannot do as the setting says it does not offer
-        if (before && after) {
-          works ||= !isDeepStrictEqual(before, after);
-          compare(same, c, `${key} ${String(value)}, ${deed.name}`, after);
-        }
-      }
-      // that something is compared shows the deed every program has; a setting may take another one away
-      if (deed.writes.length === 0) {
-        same.end();
-      }
-      if (works) {
-        const item = items[key];
-        expect(item && item.hidden !== true && item.hidden !== "true", `${key} stands on the page`).toBe(true);
-      }
-    },
-  );
 });

@@ -400,7 +400,7 @@ class Memory implements ManagerAdapter {
 interface Instance {
   a: Memory;
   manager: ProgramManager;
-  /** The next polls, run by hand ({@link pollAgain}). */
+  /** The next polls, none of them run. */
   planned: (() => void)[];
   /** Every problem reported to the user, title and action. */
   problems: string[];
@@ -456,6 +456,18 @@ async function asked(type: ProgramType, row: Row, held: boolean): Promise<ioBrok
   return a.states.get(status[0]);
 }
 
+/** The words of the list. */
+const NINE = [
+  "queued",
+  "downloading",
+  "waiting",
+  "paused",
+  "checking",
+  "postprocessing",
+  "seeding",
+  "completed",
+  "failed",
+] as const satisfies readonly Status[];
 /** What a download can be doing where the list's own word says it — and that word, whatever the program. */
 const NAMED_BY_THE_LIST = {
   "loads, bytes come in": "downloading",
@@ -522,7 +534,7 @@ const JD: Program = {
       advancedStatus: { ConditionalSkipReason: { id: "WaitingSkipReason" } },
     },
   },
-  "waits for its turn": { none: {}, "status-text-only:Fertig": { status: "Fertig" } },
+  "waits for its turn": { none: {} },
   "the user stopped it": { "enabled:false": { enabled: undefined }, "skipped:true": { skipped: true } },
   "the program's own pause holds it": { "none, held": {} },
   // JDownloader checks the hash of a file once it is loaded (HTTPDownloader.java), MEGA's decryption comes then too
@@ -749,16 +761,9 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
       "h:SUCCESS/HEALTH",
       "h:SUCCESS/GOOD",
       "h:SUCCESS/MARK",
-      "h:WARNING/SCRIPT",
     ),
     "it failed": each(
       nzb,
-      "h:WARNING/SPACE",
-      "h:WARNING/PASSWORD",
-      "h:WARNING/DAMAGED",
-      "h:WARNING/REPAIRABLE",
-      "h:WARNING/HEALTH",
-      "h:WARNING/SKIPPED",
       "h:FAILURE/PAR",
       "h:FAILURE/UNPACK",
       "h:FAILURE/MOVE",
@@ -881,8 +886,8 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
   nzbvortex: {
     // 2 and 3: what came in is written to the disk while the rest still loads
     "loads, bytes come in": each(nv, "1", "2", "3"),
-    // 5 a password, 7 the start of the work after the download
-    "waits for the user": each(nv, "5", "7"),
+    // 5 a password
+    "waits for the user": each(nv, "5"),
     "waits for its turn": each(nv, "0"),
     "the user stopped it": { paused: { state: 1, isPaused: true } },
     // 4 saved, 6 queued for it, 11 waits for the next step, 13 for the unpacking, 15 for the cleanup
@@ -916,6 +921,29 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
   },
 };
 const TYPES = Object.keys(RAWS) as ProgramType[];
+
+/**
+ * The rule leaves its word open: raw statuses no other program has a like of, and the rule does not say what they stand
+ * for. Which word of the list they show is checked beside the programs (`map.test.ts`).
+ */
+const LEFT_OPEN: Readonly<Partial<Record<ProgramType, Raws>>> = {
+  // a text in the user's language, no status of its own
+  jdownloader: { "status-text-only:Fertig": { status: "Fertig" } },
+  "jdownloader-cloud": { "status-text-only:Fertig": { status: "Fertig" } },
+  // what came of the download is there, with something the program warns of
+  nzbget: each(
+    nzb,
+    "h:WARNING/SPACE",
+    "h:WARNING/PASSWORD",
+    "h:WARNING/DAMAGED",
+    "h:WARNING/REPAIRABLE",
+    "h:WARNING/HEALTH",
+    "h:WARNING/SKIPPED",
+    "h:WARNING/SCRIPT",
+  ),
+  // the user starts the work after the download
+  nzbvortex: each(nv, "7"),
+};
 
 /** The raw statuses the adapter reads of each program, in its own words. */
 const READ: Readonly<Record<ProgramType, readonly (readonly [string | number, Status])[]>> = {
@@ -958,28 +986,16 @@ async function wordsFor(situation: Situation): Promise<Map<string, ioBroker.Stat
 
 describe("K2 one status list for all programs", () => {
   it("is the one list of nine statuses", () => {
-    expect([...STATUSES].sort()).toEqual(
-      [
-        "queued",
-        "downloading",
-        "waiting",
-        "paused",
-        "checking",
-        "postprocessing",
-        "seeding",
-        "completed",
-        "failed",
-      ].sort(),
-    );
+    expect([...STATUSES].sort()).toEqual([...NINE].sort());
   });
 
-  it("knows what a download is doing in every raw status the adapter reads of a program", () => {
+  it("gives every raw status the adapter reads of a program a word of the list", () => {
     for (const type of TYPES) {
-      const placed = Object.values(RAWS[type]).flatMap(raws => Object.keys(raws));
+      const placed = [...Object.values(RAWS[type]), LEFT_OPEN[type] ?? {}].flatMap(raws => Object.keys(raws));
       need(new Set(placed).size === placed.length, `${type} has a raw status in two situations`);
       need(READ[type].length > 0, `no raw status of ${type}`);
-      for (const [raw] of READ[type]) {
-        expect(placed, `${type} ${raw}`).toContain(String(raw));
+      for (const [raw, word] of READ[type]) {
+        expect(NINE, `${type} ${raw}`).toContain(word);
       }
     }
   });
@@ -999,6 +1015,17 @@ describe("K2 one status list for all programs", () => {
       for (const [at, other] of words) {
         expect(other, `${at}, as ${first}`).toBe(word);
       }
+      expect(NINE, situation).toContain(word);
     });
   }
+
+  describe("the rule leaves its word open", () => {
+    for (const type of TYPES) {
+      for (const [raw, row] of Object.entries(LEFT_OPEN[type] ?? {})) {
+        it(`shows a word of the list at ${type} for ${raw}`, async () => {
+          expect(NINE).toContain(await asked(type, row, false));
+        });
+      }
+    }
+  });
 });

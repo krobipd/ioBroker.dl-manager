@@ -12,9 +12,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
+import { parsePrograms } from "../lib/core/config";
+import type { ProgramConfig } from "../lib/core/model";
 import { DlDeviceManagement, type DmHost } from "../lib/device-management";
 import { dialogType, OFFERED, programForm, type DialogType } from "../lib/dm-forms";
 import { CATALOG } from "../lib/programs/catalog";
+import { findProgram } from "../lib/programs/registry";
 
 /**
  * A precondition of this guard — it throws when the guard cannot run, it asserts nothing of the rule.
@@ -31,6 +34,21 @@ function need(ok: unknown, what: string): asserts ok {
 // adapter-core's I18n needs a running adapter; a text is not what this guard checks.
 vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
+}));
+// no program stands behind the drivers of this guard: every request is refused, and nothing else is sent
+vi.mock("../lib/core/http", async original => ({
+  ...(await original<object>()),
+  HttpClient: class {
+    request(): Promise<never> {
+      return Promise.reject(new Error("no network"));
+    }
+    clearCookies(): void {}
+    close(): void {}
+  },
+}));
+vi.mock("../lib/programs/aria2/client", async original => ({
+  ...(await original<object>()),
+  nodeSocket: () => ({ addEventListener: () => undefined, close: () => undefined }),
 }));
 
 type Row = Record<string, unknown>;
@@ -159,7 +177,7 @@ function cards(rows: Row[] = []): Cards {
 /** What a user fills in at any program — a program's dialog takes what it asks for. */
 const FILLED: Row = { username: "me@example.com", password: "pw", apiKey: "key", enabled: true };
 
-/** The columns of a table that would set up programs: how a program is reached. */
+/** The fields of a program that say how it is reached. */
 const REACHED = ["host", "port", "https", "path", "username", "password", "apiKey"];
 /** The parts of a dialog that ask nothing. */
 const NO_QUESTION = ["infoBox", "staticText", "header", "divider"];
@@ -187,6 +205,47 @@ function waysOf(items: Items): Row[] {
     }
   }
   return ways;
+}
+
+/** Lets everything under way end. */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 25; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+};
+
+/**
+ * @param row a stored program row
+ * @returns the program as the adapter reads it from this row: how it is reached, and everything besides — without the
+ *   JDownloader instance, which a list after the dialog asks for
+ */
+function readOf(row: Row): { cfg: ProgramConfig; besides: unknown } {
+  const [{ cfg, ...rest }] = parsePrograms([row], findProgram);
+  const apart = [...REACHED, "device", "deviceId"];
+  return { cfg, besides: [rest, Object.entries(cfg).filter(([field]) => !apart.includes(field))] };
+}
+
+/**
+ * @param cfg a program
+ * @returns the fields its driver reads of it until its first request is out — some take the login only then
+ */
+async function usedBy(cfg: ProgramConfig): Promise<Set<string>> {
+  const used = new Set<string>();
+  const noted = new Proxy(cfg, {
+    get: (of, field) => {
+      used.add(String(field));
+      return Reflect.get(of, field) as unknown;
+    },
+  });
+  const quiet = (): undefined => undefined;
+  const deps = { log: { debug: quiet, info: quiet, warn: quiet }, setTimeout: quiet, clearTimeout: quiet };
+  const driver = findProgram(cfg.type)?.create(noted, deps);
+  need(driver, `no driver for ${cfg.type}`);
+  // nothing answers it, and what it makes of that is none of this rule
+  void driver.poll().catch(quiet);
+  await settle();
+  await driver.close();
+  return used;
 }
 
 /** The programs whose dialog reaches them through an account with their maker too. */
@@ -297,21 +356,22 @@ describe("D-07 programs as device-manager cards, any number of them, twice only 
 
   it.each(OFFERED)("asks in the dialog of $type only the fields of this program", async ({ type }) => {
     const { items } = programForm(type, { takenKeys: [] }) as unknown as { items: Items };
+    const edit = await editButton(type);
     // a card that is filled in throughout, so every field has something to change
     const filled: Row = { ...FILLED, name: "mine", host: "nas", port: "7000", path: "/own", advanced: true };
-    const after = async (data: Row): Promise<unknown> => {
+    const after = async (data: Row): Promise<ReturnType<typeof readOf>> => {
       const own = cards();
       await own.add(type, { ...filled, needLogin: true }, INSTANCES[0].id);
       expect(own.stored(), `${type} added`).toHaveLength(1);
-      const edit = await editButton(type);
       await own.press(edit, { ...filled, ...data }, { name: "mine", installation: INSTANCES[0].id });
-      return own.stored();
+      return readOf(own.stored()[0]);
     };
     const does = new Set<string>();
     const asked = new Set<string>();
     for (const way of waysOf(items)) {
       const data = { ...filled, ...way };
       const now = await after(data);
+      const used = await usedBy(now.cfg);
       const layout = (d: Row): boolean[] => Object.values(items).map(item => isShown(item, d));
       for (const [field, item] of Object.entries(items)) {
         if (NO_QUESTION.includes(item.type ?? "") || !isShown(item, data)) {
@@ -329,8 +389,16 @@ describe("D-07 programs as device-manager cards, any number of them, twice only 
                 ? "7"
                 : "x");
         const changed = { ...data, [field]: other };
-        // it stores something else, or opens other fields
-        if (!isDeepStrictEqual(layout(data), layout(changed)) || !isDeepStrictEqual(now, await after(changed))) {
+        const then = await after(changed);
+        const reached = (of: ProgramConfig, by: string): unknown => of[by as keyof ProgramConfig];
+        if (
+          // another answer opens other fields,
+          !isDeepStrictEqual(layout(data), layout(changed)) ||
+          // or the adapter reads another program besides how it is reached,
+          !isDeepStrictEqual(now.besides, then.besides) ||
+          // or it reaches the program in another way — with something this program's driver uses, not only stored
+          REACHED.some(by => used.has(by) && reached(now.cfg, by) !== reached(then.cfg, by))
+        ) {
           does.add(field);
         }
       }

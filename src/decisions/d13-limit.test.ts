@@ -10,10 +10,11 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { Capability, ProgramEntry } from "../lib/core/model";
 import type { ProgramStore } from "../lib/core/store";
-import { CATALOG } from "../lib/programs/catalog";
+import { CATALOG, programInfo } from "../lib/programs/catalog";
 import { findProgram } from "../lib/programs/registry";
 import * as mainModule from "../main";
 
@@ -101,8 +102,9 @@ type Settings = Record<string, unknown>;
 const { DownloadManagerAdapter } = mainModule as unknown as {
   DownloadManagerAdapter: new (options: object, find: (type: string) => ProgramEntry | undefined) => Instance;
 };
+const read = (file: string): unknown => JSON.parse(readFileSync(join(process.cwd(), file), "utf8"));
 /** The settings of a new instance. */
-const { native } = JSON.parse(readFileSync(join(process.cwd(), "io-package.json"), "utf8")) as { native: Settings };
+const { native } = read("io-package.json") as { native: Settings };
 
 /** Lets everything under way end. */
 const settle = async (): Promise<void> => {
@@ -122,22 +124,32 @@ async function pollAgain(of: Instance): Promise<void> {
 
 const answer = <T>(v: T): Promise<T> => Promise.resolve(v);
 
-/** What holds in a program: the limits in bytes per second, null = none, and whether its second set of limits is on. */
+/**
+ * What holds in a program, as far as it has it: the limits in bytes per second, null = none, whether its second set of
+ * limits is on, and that set.
+ */
 interface Holds {
-  down: number | null;
-  up: number | null;
-  alt: boolean;
+  down?: number | null;
+  up?: number | null;
+  alt?: boolean;
+  altDown?: number;
+  altUp?: number;
 }
 type Way = "down" | "up";
 
 /** The stand-in the adapter talks to. */
 let running: { holds(): Holds } | undefined;
 
+/** The second set of limits a program starts with, in bytes per second. */
+const SECOND = 5_000_000;
+
 /** What every stand-in has beside its program's answers. */
 class Client {
   /** The limits in the program's own unit, as the adapter set them. */
   protected readonly own: Record<Way, number> = { down: this.none, up: this.none };
   protected alt = false;
+  /** What the program can limit. */
+  protected readonly ways: readonly Way[] = ["down", "up"];
 
   constructor() {
     running = this;
@@ -156,7 +168,7 @@ class Client {
   /** @returns what holds in the program */
   holds(): Holds {
     const of = (way: Way): number | null => (this.own[way] === this.none ? null : this.own[way] * this.unit);
-    return { down: of("down"), up: of("up"), alt: this.alt };
+    return Object.fromEntries(this.ways.map(way => [way, of(way)]));
   }
 
   reset(): void {}
@@ -167,7 +179,7 @@ class JdTransport extends Client {
   private on = false;
 
   override holds(): Holds {
-    return { down: this.on ? this.own.down : null, up: null, alt: false };
+    return { down: this.on ? this.own.down : null };
   }
 
   call(path: string, params: unknown[] = []): Promise<unknown> {
@@ -198,6 +210,11 @@ class JdTransport extends Client {
 /** qBittorrent: bytes per second. */
 class QbClient extends Client {
   needsLogin = false;
+  private readonly second = { alt_dl_limit: SECOND, alt_up_limit: SECOND };
+
+  override holds(): Holds {
+    return { ...super.holds(), alt: this.alt, altDown: this.second.alt_dl_limit, altUp: this.second.alt_up_limit };
+  }
 
   get(path: string): Promise<{ text: string; json: () => unknown }> {
     const limits = { dl_rate_limit: this.own.down, up_rate_limit: this.own.up, use_alt_speed_limits: this.alt };
@@ -210,6 +227,8 @@ class QbClient extends Client {
       this.own[method === "transfer/setDownloadLimit" ? "down" : "up"] = Number(params.limit);
     } else if (method === "transfer/setSpeedLimitsMode") {
       this.alt = params.mode === "1";
+    } else if (method === "app/setPreferences") {
+      Object.assign(this.second, JSON.parse(params.json));
     }
     return answer("");
   }
@@ -218,6 +237,7 @@ class QbClient extends Client {
 /** Transmission, whose kB is 1000 bytes, and Vuze, whose is 1024 and which does not say so. */
 class TrClient extends Client {
   private readonly on = { down: false, up: false };
+  private readonly second = { alt_speed_down: SECOND / 1000, alt_speed_up: SECOND / 1000 };
   private readonly vuze: boolean;
 
   constructor(cfg: unknown) {
@@ -227,7 +247,9 @@ class TrClient extends Client {
 
   override holds(): Holds {
     const of = (way: Way): number | null => (this.on[way] ? this.own[way] * (this.vuze ? 1024 : 1000) : null);
-    return { down: of("down"), up: of("up"), alt: this.alt };
+    const { alt_speed_down, alt_speed_up } = this.second;
+    const second = { alt: this.alt, altDown: alt_speed_down * 1000, altUp: alt_speed_up * 1000 };
+    return { down: of("down"), up: of("up"), ...(this.vuze ? {} : second) };
   }
 
   call(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
@@ -237,6 +259,8 @@ class TrClient extends Client {
         this.on[way] = (params[`speed_limit_${way}_enabled`] as boolean | undefined) ?? this.on[way];
       }
       this.alt = (params.alt_speed_enabled as boolean | undefined) ?? this.alt;
+      this.second.alt_speed_down = (params.alt_speed_down as number | undefined) ?? this.second.alt_speed_down;
+      this.second.alt_speed_up = (params.alt_speed_up as number | undefined) ?? this.second.alt_speed_up;
     }
     if (method !== "session_get") {
       return answer(method === "torrent_get" ? { torrents: [] } : {});
@@ -280,6 +304,7 @@ class DlClient extends Client {
 
 /** SABnzbd: a number with its unit; a bare one is a percentage of the line — here 100 MB per second. */
 class SabClient extends Client {
+  protected override readonly ways = ["down"] as const;
   readonly apiKey = "key";
 
   call({ mode, name, value }: Record<string, string>): Promise<Record<string, unknown>> {
@@ -296,6 +321,7 @@ class SabClient extends Client {
 
 /** NZBGet: set in KiB, told in bytes per second. */
 class NzbClient extends Client {
+  protected override readonly ways = ["down"] as const;
   protected override get unit(): number {
     return 1024;
   }
@@ -321,7 +347,7 @@ class PyClient extends Client {
   private readonly config: Record<string, unknown> = { max_speed: -1, limit_speed: false };
 
   override holds(): Holds {
-    return { down: this.config.limit_speed ? (this.config.max_speed as number) * 1024 : null, up: null, alt: false };
+    return { down: this.config.limit_speed ? (this.config.max_speed as number) * 1024 : null };
   }
 
   get(fn: string, params: { option?: string } = {}): Promise<unknown> {
@@ -369,7 +395,7 @@ class RqClient extends Client {
   private limits = { download_bps: null as number | null, upload_bps: null as number | null };
 
   override holds(): Holds {
-    return { down: this.limits.download_bps, up: this.limits.upload_bps, alt: false };
+    return { down: this.limits.download_bps, up: this.limits.upload_bps };
   }
 
   get(path: string): Promise<unknown> {
@@ -468,6 +494,7 @@ class HkClient extends Client {
 
 /** Download Station: KiB per second, one upload limit for BitTorrent. */
 class DsClient extends Client {
+  protected override readonly ways = ["up"] as const;
   protected override get unit(): number {
     return 1024;
   }
@@ -486,6 +513,7 @@ class DsClient extends Client {
 
 /** NZBVortex: KiB per second, and a switch beside it. */
 class NvClient extends Client {
+  protected override readonly ways = ["down"] as const;
   protected override get unit(): number {
     return 1024;
   }
@@ -530,6 +558,10 @@ for (const [name, client] of Object.entries({
 
 /** A program of tomorrow: no catalog, no registry and no core file knows it, only the lookup handed to the adapter. */
 class Tomorrow extends Client {
+  override holds(): Holds {
+    return { ...super.holds(), alt: this.alt };
+  }
+
   readonly driver = {
     type: "tomorrow",
     capabilities: new Set<Capability>(["speedLimit", "uploadLimit", "altSpeed"]),
@@ -567,16 +599,17 @@ interface Program {
  * Starts the adapter with one program, its own driver behind it.
  *
  * @param type the program
+ * @param settings the instance's settings that are not a new instance's
  * @returns the program
  */
-async function open(type: string): Promise<Program> {
+async function open(type: string, settings: Settings = {}): Promise<Program> {
   const a = new DownloadManagerAdapter({}, t => {
     const entry = t === INVENTED.type ? INVENTED : findProgram(t);
     // how a program is signed in to is not what this guard checks
     return entry && { ...entry, needs: [] };
   });
   folder.at ||= mkdtempSync(join(tmpdir(), "dl-manager-d13-"));
-  a.config = structuredClone(native);
+  a.config = { ...structuredClone(native), ...settings };
   running = undefined;
   const row = { id: `${type}-nas`, type, name: type, host: "nas", port: 1000 };
   await a.programs.write([{ ...row, idScheme: 3 }]);
@@ -584,8 +617,10 @@ async function open(type: string): Promise<Program> {
   await settle();
   // the first query may come only after the first interval
   await pollAgain(a);
-  need(running, `${type} was not started`);
-  need(a.states.get(`${a.namespace}.${row.id}.online`)?.val === true, `${type} does not answer`);
+  if (Object.keys(settings).length === 0) {
+    need(running, `${type} was not started`);
+    need(a.states.get(`${a.namespace}.${row.id}.online`)?.val === true, `${type} does not answer`);
+  }
   return { a, device: `${a.namespace}.${row.id}` };
 }
 
@@ -628,29 +663,223 @@ class Same {
   }
 }
 
-/** The datapoints that set a limit, what is written one after the other, and where it holds in the program. */
-const DEEDS: readonly { id: string; values: readonly ioBroker.StateValue[]; at: keyof Holds }[] = [
+/** A field of the settings page. */
+interface Item {
+  type: string;
+  items?: Record<string, Item>;
+  options?: { value: unknown }[];
+  min?: number;
+  max?: number;
+}
+
+/** The values core decision D-06 names for a setting — they stand also when the settings page does not offer them. */
+const NAMED: Readonly<Record<string, readonly unknown[]>> = { treeScope: ["all", "withoutCompleted", "unfinished"] };
+
+/** The fields of a settings page that store no value. */
+const SHOWS_ONLY: ReadonlySet<string> = new Set([
+  ...["panel", "tabs", "header", "divider", "staticText", "staticLink", "staticImage", "staticInfo", "infoBox"],
+  ...["deviceManager", "sendTo", "state", "qrCode"],
+]);
+
+/**
+ * @param key the setting
+ * @param now the value of a new instance
+ * @param item the setting's field on the settings page, if it has one
+ * @returns the other values the user can give it
+ */
+function otherValues(key: string, now: unknown, item: Item | undefined): unknown[] {
+  const choices = [...(NAMED[key] ?? []), ...(item?.options ?? []).map(o => o.value)];
+  if (choices.length) {
+    return [...new Set(choices)].filter(v => v !== now);
+  }
+  if (typeof now === "number" || item?.type === "number") {
+    const [min, max] = [item?.min ?? 0, item?.max ?? 1000];
+    return [min, min + 1, max].filter(v => v !== now);
+  }
+  if (typeof now === "string" || item?.type === "text") {
+    return [`1${typeof now === "string" ? now : ""}`];
+  }
+  return item === undefined || item.type === "checkbox" ? [now !== true] : [];
+}
+
+/**
+ * @param items the fields of a page or a panel
+ * @returns every field with its key, also those in a panel of their own
+ */
+const fieldsOf = (items: Record<string, Item>): [string, Item][] =>
+  Object.entries(items).flatMap(([key, item]) => [[key, item], ...(item.items ? fieldsOf(item.items) : [])]);
+
+/** A datapoint that sets a limit, what is written one after the other, and where it holds in the program. */
+interface Deed {
+  id: string;
+  values: readonly ioBroker.StateValue[];
+  at: keyof Holds;
+}
+const DEEDS: readonly Deed[] = [
   // whole numbers in every unit a program counts in: 1000 and 20,000 KiB, 1024 and 20,480 kB
   { id: "speedLimit", values: [1.024, 20.48, 0], at: "down" },
   { id: "uploadLimit", values: [1.024, 20.48, 0], at: "up" },
   { id: "altSpeed", values: [true, false], at: "alt" },
 ];
+/** Stands for the value of a datapoint that has none — that it is there counts. */
+const NO_VALUE = "no value yet";
+/** What comes of one step at a program. */
+interface Result {
+  /** What was written. */
+  step: string;
+  /** What the user sees: each value below the program, by its datapoint. */
+  seen: Record<string, unknown>;
+  /** What holds in the program. */
+  holds: Holds;
+}
+
+/**
+ * @param p a program
+ * @param step what was written
+ * @returns what came of it
+ */
+function look(p: Program, step: string): Result {
+  const seen: Result["seen"] = {};
+  for (const [id, o] of p.a.objects) {
+    if (o.type === "state" && id.startsWith(`${p.device}.`)) {
+      const state = p.a.states.get(id);
+      seen[id.slice(p.device.length + 1)] = state ? state.val : NO_VALUE;
+    }
+  }
+  return { step, seen, holds: running?.holds() ?? {} };
+}
+const known = new Map<string, Result[] | undefined>();
+
+/**
+ * @param type a program
+ * @param deed what the user does there
+ * @param settings the instance's settings that are not a new instance's
+ * @returns what comes of it after every step, undefined where the program does not offer it
+ */
+async function done(type: string, deed: Deed, settings: Settings = {}): Promise<Result[] | undefined> {
+  const key = JSON.stringify([type, deed.id, settings]);
+  if (!known.has(key)) {
+    const p = await open(type, settings);
+    const id = `${p.device}.${deed.id}`;
+    const results = p.a.objects.has(id) ? [look(p, "before")] : undefined;
+    for (const value of results ? deed.values : []) {
+      await write(p, id, value);
+      results?.push(look(p, `${deed.id} ${String(value)}`));
+    }
+    known.set(key, results);
+  }
+  return known.get(key);
+}
+
+/**
+ * Holds every value written against the other programs: what holds in the program and what the user sees.
+ *
+ * @param same the programs before
+ * @param type the program
+ * @param deed what was done
+ * @param results what came of it
+ */
+function compare(same: Same, type: string, deed: Deed, results: readonly Result[]): void {
+  for (const { step, seen, holds } of results.slice(1)) {
+    same.check(type, `${step}: what holds in the program`, holds[deed.at]);
+    same.check(type, `${step}: what the user sees`, seen[deed.id]);
+  }
+}
+
+/** Stands among what a program has for the deed itself — changed when it offers it only without or only with the setting. */
+const OFFERED = "the deed is offered";
+/** What a setting does at one program in one deed. */
+interface Effect {
+  name: string;
+  /** The product: JDownloader is one program, whichever way it is reached. */
+  product: string;
+  /** What it has without or with the setting. */
+  has: ReadonlySet<string>;
+  /** What of it the setting changes. */
+  changed: ReadonlySet<string>;
+  /** What of that at least two programs have. */
+  common: string[];
+}
+
+/**
+ * @param results what came of a deed
+ * @returns each thing the user sees or that holds in the program, by its step
+ */
+const things = (results: readonly Result[] = []): Map<string, unknown> =>
+  new Map(
+    results.flatMap(({ step, seen, holds }) =>
+      Object.entries({ ...seen, ...holds }).map(([at, value]) => [`${step}: ${at}`, value]),
+    ),
+  );
+
+/**
+ * @param key a setting
+ * @param value another value than a new instance has
+ * @param deed what the user does
+ * @returns what the setting does at every program that offers the deed without or with it
+ */
+async function effects(key: string, value: unknown, deed: Deed): Promise<Effect[]> {
+  const all: Effect[] = [];
+  for (const type of TYPES) {
+    const before = await done(type, deed);
+    const after = await done(type, deed, { [key]: value });
+    if (before || after) {
+      const [was, is] = [things(before), things(after)];
+      const has = new Set([OFFERED, ...was.keys(), ...is.keys()]);
+      const turns = !before || !after;
+      const differs = (at: string): boolean =>
+        at === OFFERED ? turns : !turns && !(was.has(at) && is.has(at) && isDeepStrictEqual(was.get(at), is.get(at)));
+      const changed = new Set([...has].filter(differs));
+      const product = programInfo(type)?.label ?? type;
+      all.push({ name: type, product, has, changed, common: [] });
+    }
+  }
+  for (const e of all) {
+    const others = all.filter(o => o.product !== e.product);
+    e.common = [...e.changed].filter(at => others.some(o => o.has.has(at)));
+  }
+  return all;
+}
 
 describe("D-13 a speed limit has the same result at every program", () => {
   it.each(DEEDS)("lets the same limit hold in every program that offers $id, and shows it alike", async deed => {
     const same = new Same();
     for (const type of TYPES) {
-      const p = await open(type);
-      const id = `${p.device}.${deed.id}`;
-      if (!p.a.objects.has(id)) {
-        continue;
-      }
-      for (const value of deed.values) {
-        await write(p, id, value);
-        same.check(type, `${deed.id} ${String(value)}: what holds in the program`, running?.holds()[deed.at]);
-        same.check(type, `${deed.id} ${String(value)}: what the user sees`, p.a.states.get(id)?.val);
-      }
+      compare(same, type, deed, (await done(type, deed)) ?? []);
     }
     same.end();
   });
+
+  // One case per value and deed: each starts the adapter many times, and a case beyond its time limit runs on and
+  // disturbs the next ones.
+  const page = new Map(fieldsOf((read("admin/jsonConfig.json") as { items: Record<string, Item> }).items));
+  const settings = [...new Set([...Object.keys(native), ...page.keys(), "addResumes"])].flatMap(key => {
+    const others = otherValues(key, native[key], page.get(key));
+    const type = page.get(key)?.type;
+    need(others.length || key.startsWith("_") || (type && SHOWS_ONLY.has(type)), `no other value known for ${key}`);
+    return others.map(value => ({ key, value }));
+  });
+  it.each(settings.flatMap(s => DEEDS.map(deed => ({ ...s, deed }))))(
+    "the setting $key works at every program that has what it changes: $value, $deed.id",
+    async ({ key, value, deed }) => {
+      const same = new Same();
+      for (const type of TYPES) {
+        const [before, after] = [await done(type, deed), await done(type, deed, { [key]: value })];
+        // what a program cannot do as the setting says it does not offer
+        if (before && after) {
+          compare(same, type, deed, after);
+        }
+      }
+      const all = await effects(key, value, deed);
+      for (const at of new Set(all.flatMap(e => e.common))) {
+        for (const e of all.filter(o => at !== OFFERED && !o.changed.has(OFFERED) && o.has.has(at))) {
+          expect(e.changed.has(at), `${key} changes at ${e.name}: ${at}`).toBe(true);
+        }
+      }
+      // where one program offers the deed no more, or only now, the setting does something at every other one too
+      for (const e of all.some(o => o.common.includes(OFFERED)) ? all : []) {
+        expect(e.common, `${key} changes something at ${e.name}`).not.toEqual([]);
+      }
+    },
+  );
 });

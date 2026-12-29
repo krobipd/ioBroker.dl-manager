@@ -2,6 +2,8 @@
 // downloads; pausing goes through the datapoint `paused`, which stays. krobi 2026-09-29 23:04: "on the cards you still
 // have a small symbol, and when you click it you can pause all downloads — away with it. in the admin we don't need such
 // a control".
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ProgramManager, type ManagerAdapter, type ManagerOptions } from "../lib/core/manager";
 import type { Command, ProgramDriver, ProgramEntry } from "../lib/core/model";
@@ -26,9 +28,16 @@ vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
 }));
 
+/** An element of a card's `controls`: the device manager runs its handler, and does nothing with one that has none. */
+interface Control {
+  id: string;
+  handler?: (deviceId: string, controlId: string, newState: unknown, ctx: unknown) => unknown;
+}
 interface Card {
   id: string;
-  controls?: unknown;
+  controls?: Control[];
+  /** A form of the card's own, drawn on the card. */
+  customInfo?: unknown;
   actions: { id: string; handler: (id: string, ctx: unknown) => Promise<unknown> }[];
 }
 
@@ -100,7 +109,7 @@ class Memory implements ManagerAdapter {
 interface Instance {
   a: Memory;
   manager: ProgramManager;
-  /** The next polls, run by hand ({@link pollAgain}). */
+  /** The next polls, none of them run. */
   planned: (() => void)[];
   /** Every problem reported to the user, title and action. */
   problems: string[];
@@ -153,10 +162,15 @@ interface World extends Instance {
   got: { type: string; cmd: Command }[];
   /** The downloads that load at each program. */
   runs: Map<string, Set<string>>;
+  /** @returns the stored program rows */
+  stored(): Record<string, unknown>[];
 }
 
-/** @returns the instance, every program with the capabilities of its real driver */
-async function world(): Promise<World> {
+/**
+ * @param rows the programs that are set up
+ * @returns the instance, every program with the capabilities of its real driver
+ */
+async function world(rows: Record<string, unknown>[] = ROWS): Promise<World> {
   const got: World["got"] = [];
   const runs: World["runs"] = new Map(ROWS.map(({ type }) => [type, new Set(["k", "l"])]));
   const one = instance(type => {
@@ -197,9 +211,9 @@ async function world(): Promise<World> {
       }
     );
   });
-  await one.manager.start(ROWS);
+  await one.manager.start(rows);
   await settle();
-  let stored: Record<string, unknown>[] = structuredClone(ROWS);
+  let stored = structuredClone(rows);
   // the cards on the running instance: what a card stores, the manager takes over as the adapter does
   const host: DmHost = {
     readRows: () => Promise.resolve(structuredClone(stored)),
@@ -214,43 +228,128 @@ async function world(): Promise<World> {
     icon: () => undefined,
     iobHost: () => "iobhost",
   };
+  // what the device manager writes stands in the store, and the instance gets it as every write of a user
+  const write = async (id: string, state: ioBroker.StateValue | ioBroker.SettableState): Promise<void> => {
+    const val = state && typeof state === "object" ? (state.val ?? null) : state;
+    await one.a.setState(id, { val });
+    await one.manager.onUserWrite(id.replace("dl-manager.0.", ""), val);
+  };
   const adapter = {
     namespace: "dl-manager.0",
     on: () => undefined,
     log: { error: () => undefined, warn: () => undefined, info: () => undefined, debug: () => undefined },
     setTimeout: () => undefined,
-    setState: (id: string, state: ioBroker.StateValue | ioBroker.SettableState) =>
-      one.manager.onUserWrite(
-        id.replace("dl-manager.0.", ""),
-        state && typeof state === "object" ? (state.val ?? null) : state,
-      ),
+    setState: write,
+    setStateAsync: write,
+    setStateChanged: write,
+    setStateChangedAsync: write,
+    setForeignState: write,
+    setForeignStateAsync: write,
   };
   const dm = new DlDeviceManagement(adapter as never, host) as unknown as {
     loadDevices(ctx: { addDevice: (card: unknown) => void }): Promise<void>;
   };
   const cards: Card[] = [];
   await dm.loadDevices({ addDevice: card => cards.push(card as Card) });
-  return { ...one, cards, got, runs };
+  return { ...one, cards, got, runs, stored: () => stored };
+}
+
+/** What a button or a control gets to talk to the user — every dialog is confirmed as it opened. */
+const CONFIRMED = {
+  showForm: (_schema: unknown, options?: { data?: object }) => Promise.resolve(options?.data),
+  showMessage: () => Promise.resolve(),
+  showConfirmation: () => Promise.resolve(true),
+  openProgress: () => Promise.resolve({ update: () => Promise.resolve(), close: () => Promise.resolve() }),
+};
+
+type Element = Record<string, unknown>;
+/** The datapoints every instance has from the start: they stand in the manifest, the programs' own in the store. */
+const FIXED = (
+  JSON.parse(readFileSync(join(process.cwd(), "io-package.json"), "utf8")) as {
+    instanceObjects: { _id: string; common: Element }[];
+  }
+).instanceObjects;
+
+/**
+ * @param node a form
+ * @returns every element of it, also those inside another one
+ */
+const elements = (node: unknown): Element[] =>
+  node && typeof node === "object" ? [node as Element, ...Object.values(node).flatMap(elements)] : [];
+
+/**
+ * Whether the admin writes something for this element of a form. It writes for these three itself, past the adapter
+ * (`@iobroker/json-config` 10.1.28: `ConfigSetState`, `ConfigSendto`, `ConfigState`).
+ *
+ * @param e an element of a form
+ * @param a the store with the datapoints
+ * @returns false for one that only shows
+ */
+function writes(e: Element, a: Memory): boolean {
+  if (e.type !== "state") {
+    return e.type === "setState" || e.type === "sendTo" || e.type === "sendto";
+  }
+  // `detectType` and `renderItem` of `ConfigState`: how it is drawn where the form does not say it
+  if (e.readOnly === true || e.control === "text" || e.control === "html") {
+    return false;
+  }
+  if (e.control !== undefined || e.controlled === true) {
+    return true;
+  }
+  if (e.controlled === false) {
+    return false;
+  }
+  const id = `${e.foreign ? "" : `${e.system ? "system.adapter." : ""}dl-manager.0.`}${String(e.oid)}`;
+  const common =
+    (a.objects.get(id)?.common as Element | undefined) ?? FIXED.find(o => `dl-manager.0.${o._id}` === id)?.common;
+  // of a datapoint nobody here knows, nobody can say that it only shows
+  return !common || common.write === true || (common.type === "boolean" && common.read === false);
 }
 
 describe("D-08 the card shows, it controls nothing", () => {
-  it("draws no control on any card", async () => {
-    const { cards } = await world();
+  it.each(ROWS)("neither writes nor sends anything through any control on the card of $type", async row => {
+    const { cards } = await world([row]);
     // how many cards there are, the rule leaves open
     expect(cards.length).toBeGreaterThan(0);
+    for (const [at, card] of cards.entries()) {
+      for (const [n, { id, handler }] of (card.controls ?? []).entries()) {
+        // an element without a handler does nothing
+        if (!handler) {
+          continue;
+        }
+        // each one on a fresh instance: one of them may switch the program off, and then no other reaches it
+        const own = await world([row]);
+        const rows = structuredClone(own.stored());
+        const values = new Map(own.a.states);
+        for (const newState of [true, false, 50, "text"]) {
+          const what = `${card.id} ${id} ${JSON.stringify(newState)}`;
+          try {
+            await own.cards[at].controls?.[n].handler?.(card.id, id, newState, CONFIRMED);
+          } catch {
+            // a control that refuses a value has written nothing for it
+          }
+          await settle();
+          expect(own.got, `${what}: commands`).toEqual([]);
+          expect(own.stored(), `${what}: programs`).toEqual(rows);
+          const written = [...own.a.states].filter(([dp, val]) => !values.has(dp) || values.get(dp) !== val);
+          expect(written, `${what}: datapoints`).toEqual([]);
+        }
+      }
+    }
+  });
+
+  it("shows no element in a form on any card that writes past the adapter", async () => {
+    const { a, cards } = await world();
+    expect(cards.length).toBeGreaterThan(0);
     for (const card of cards) {
-      expect(card.controls ?? [], card.id).toEqual([]);
+      expect(
+        elements(card.customInfo).filter(e => writes(e, a)),
+        card.id,
+      ).toEqual([]);
     }
   });
 
   it("pauses no download through any button of a card", async () => {
-    const ctx = {
-      // every dialog is confirmed as it opened
-      showForm: (_schema: unknown, options?: { data?: object }) => Promise.resolve(options?.data),
-      showMessage: () => Promise.resolve(),
-      showConfirmation: () => Promise.resolve(true),
-      openProgress: () => Promise.resolve({ update: () => Promise.resolve(), close: () => Promise.resolve() }),
-    };
     const shown = (await world()).cards;
     expect(shown.length).toBeGreaterThan(0);
     const buttons = Math.max(...shown.map(card => card.actions?.length ?? 0));
@@ -260,7 +359,7 @@ describe("D-08 the card shows, it controls nothing", () => {
       const { cards, got } = await world();
       for (const card of cards) {
         const action = card.actions?.[i];
-        await action?.handler(card.id, ctx);
+        await action?.handler(card.id, CONFIRMED);
         await settle();
         expect(got, `${card.id} ${action?.id}`).toEqual([]);
       }

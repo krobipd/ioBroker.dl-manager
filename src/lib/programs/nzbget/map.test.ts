@@ -144,6 +144,12 @@ describe("NZBGet status (written out, not taken from map.ts)", () => {
     expect(map("h:WARNING/SCRIPT")).toBe("completed");
   });
 
+  it("counts every other warning as failed", () => {
+    for (const warning of ["SPACE", "PASSWORD", "DAMAGED", "REPAIRABLE", "HEALTH", "SKIPPED"]) {
+      expect([warning, map(`h:WARNING/${warning}`)]).toEqual([warning, "failed"]);
+    }
+  });
+
   it("guesses no unknown history text from its prefix: queued, and a debug line names it (core decision K3)", () => {
     for (const raw of ["SUCCESS/NEWKIND", "WARNING/NEWKIND", "FAILURE/NEWKIND", "SOMETHING", "SUCCESS/ALL:more"]) {
       const lines: string[] = [];

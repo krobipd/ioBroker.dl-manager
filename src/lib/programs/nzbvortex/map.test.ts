@@ -36,6 +36,11 @@ describe("NZBVortex map", () => {
     }
   });
 
+  it("calls a download waiting that waits for the user to start its processing", () => {
+    const entry = entryOf({ ...rows()[0], state: 7 });
+    expect(toSnapshot("3.4.3", [entry], 0, false, quiet).items[0].status).toBe("waiting");
+  });
+
   it("refuses an entry without a numeric id or a state", () => {
     const [loading] = rows();
     expect(() => entryOf({ ...loading, id: "11" })).toThrow(ProtocolError);
