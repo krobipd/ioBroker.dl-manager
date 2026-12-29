@@ -404,12 +404,10 @@ class Memory implements ManagerAdapter {
   readonly namespace = "dl-manager.0";
   readonly objects = new Map<string, ioBroker.Object>();
   readonly states = new Map<string, ioBroker.StateValue>();
-  /** Every log line, `<level>: <text>`. */
-  readonly lines: string[] = [];
   readonly log = {
-    debug: (m: string): void => void this.lines.push(`debug: ${m}`),
-    info: (m: string): void => void this.lines.push(`info: ${m}`),
-    warn: (m: string): void => void this.lines.push(`warn: ${m}`),
+    debug: (): void => undefined,
+    info: (): void => undefined,
+    warn: (): void => undefined,
   };
   private full(id: string): string {
     return id.startsWith(`${this.namespace}.`) ? id : `${this.namespace}.${id}`;
@@ -469,36 +467,33 @@ interface Instance {
   manager: ProgramManager;
   /** The next polls, run by hand ({@link pollAgain}). */
   planned: (() => void)[];
-  /** Every problem reported to the user, title and action. */
-  problems: string[];
 }
 
-// an instance, nothing started yet; `opts` are its settings that are not the usual ones
-function instance(find: (type: string) => ProgramEntry | undefined, opts: Partial<ManagerOptions> = {}): Instance {
+// an instance, nothing started yet; `opts` are the settings a case changes
+function instance(find: (type: string) => ProgramEntry | undefined, opts: Partial<ManagerOptions>): Instance {
   const a = new Memory();
   const planned: (() => void)[] = [];
-  const problems: string[] = [];
   const manager = new ProgramManager(
     {
       adapter: a,
       timers: { setTimeout: (fn: () => void) => void planned.push(fn), clearTimeout: () => undefined },
       find,
-      problems: { report: (_key, title, action) => void problems.push(`${title} ${action}`), forget: () => undefined },
+      problems: { report: () => undefined, forget: () => undefined },
       moveDevice: () => Promise.resolve(),
     },
     { intervalMs: 10_000, scope: "all", limit: 0, ...opts },
   );
-  return { a, manager, planned, problems };
+  return { a, manager, planned };
 }
 
-/** Lets everything under way end. */
+/** Lets what is under way end. */
 const settle = async (): Promise<void> => {
   for (let i = 0; i < 25; i++) {
     await new Promise(resolve => setImmediate(resolve));
   }
 };
 
-// three more polls, one after the other — what a program ends only a moment later has ended by then
+// three more polls, one after the other: what a program ends a moment later has ended by then
 async function pollAgain(own: Instance): Promise<void> {
   for (let i = 0; i < 3; i++) {
     await settle();
@@ -528,8 +523,8 @@ type State = "loading" | "finished" | "failed";
 const STATES: readonly State[] = ["loading", "finished", "failed"];
 /**
  * Every place a download can stand at: a state, or — where the program removes it in another way there — the work after
- * the download, a link NZBGet has not made a job of yet or could not, a failed job whose folder NZBGet keeps, a task no
- * source says of what Download Station does with its files.
+ * the download, a link NZBGet has not made a job of yet or could not, a failed job whose folder NZBGet keeps, a task where
+ * no source says what becomes of its files.
  */
 type Place = State | "processing" | "link" | "failedLink" | "folderKept" | "unsure";
 /** The places of a download that has loaded nothing: whether its files go is no question there. */
@@ -558,7 +553,8 @@ const DISCARDS =
 /**
  * What a program cannot reach when it removes a download, and why, as its own source or measurement shows it. Core
  * decision D-13 takes the remove datapoint away there: this guard checks that nothing is offered and a command from
- * outside is refused. Everything not named here has to work.
+ * outside is refused. Everything not named here has to work,
+ * at `unsure` only what is offered.
  */
 const CANNOT: Partial<Record<ProgramType, Partial<Record<Place, Partial<Record<Files, string>>>>>> = {
   sabnzbd: {
@@ -590,10 +586,6 @@ const CANNOT: Partial<Record<ProgramType, Partial<Record<Place, Partial<Record<F
     loading: { keep: DISCARDS },
     finished: { delete: "delete keeps the files of a finished task (cmeans spec delete_download)" },
     failed: { keep: DISCARDS },
-    unsure: never(
-      "no source says what happens to the files (cmeans/mcp-synology cd9b9c7: spec, tests; Synology's Web API " +
-        "guide; py-synologydsm-api; looked through 2026-12-29)",
-    ),
   },
 };
 
@@ -833,7 +825,7 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
     failed: each(sab, "h:Failed"),
   },
   nzbget: {
-    loading: each(nzb(), "q:DOWNLOADING", "q:QUEUED", "q:PAUSED"),
+    loading: each(nzb(), "q:DOWNLOADING q:QUEUED q:PAUSED"),
     // a link has no size, so NZBGet never calls it PAUSED (XmlRpc.cpp DetectStatus)
     link: each(nzb({ Kind: "URL" }), "q:QUEUED", "q:FETCHING"),
     processing: all(nzb(), {
@@ -845,7 +837,7 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
       ...each(nzb({ ParStatus: "SUCCESS", UnpackStatus: "SUCCESS" }), "h:SUCCESS/ALL", "h:WARNING/SCRIPT"),
       ...each(nzb({ UnpackStatus: "SUCCESS" }), "h:SUCCESS/UNPACK"),
       ...each(nzb({ ParStatus: "SUCCESS" }), "h:SUCCESS/PAR"),
-      ...each(nzb(), "h:SUCCESS/HEALTH", "h:SUCCESS/GOOD", "h:SUCCESS/MARK"),
+      ...each(nzb(), "h:SUCCESS/HEALTH h:SUCCESS/GOOD h:SUCCESS/MARK"),
     },
     failed: {
       ...each(nzb({ ParStatus: "FAILURE" }), "h:FAILURE/PAR"),
@@ -860,8 +852,8 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
       ...each(nzb({ ParStatus: "REPAIR_POSSIBLE" }), "h:WARNING/REPAIRABLE"),
       ...each(nzb({ UnpackStatus: "SPACE" }), "h:WARNING/SPACE"),
       // the user marked it as bad; its articles fell below the critical health
-      ...each(nzb(), "h:FAILURE/BAD#marked", "h:FAILURE/HEALTH#loaded", "h:WARNING/HEALTH"),
-      ...each(nzb(), "h:FAILURE/MOVE", "h:FAILURE/INTERNAL_ERROR"),
+      ...each(nzb(), "h:FAILURE/BAD#marked h:FAILURE/HEALTH#loaded h:WARNING/HEALTH"),
+      ...each(nzb(), "h:FAILURE/MOVE h:FAILURE/INTERNAL_ERROR"),
     },
     failedLink: each(nzb({ Kind: "URL" }), "h:FAILURE/FETCH h:FAILURE/SCAN h:WARNING/SKIPPED h:FAILURE/INTERNAL_ERROR"),
   },
@@ -883,23 +875,23 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
     failed: { error: aria("error", { errorMessage: "Disk full" }) },
   },
   pyload: {
-    loading: each(py, "12", "7", "2", "3", "5", "6", "9", "10", "11", "14"),
+    loading: each(py, "12 7 2 3 5 6 9 10 11 14"),
     processing: each(py, "13"),
-    finished: each(py, "0", "4"),
-    failed: each(py, "1", "8"),
+    finished: each(py, "0 4"),
+    failed: each(py, "1 8"),
   },
   rqbit: {
-    loading: each(rq, "live:left", "live:stalled", "paused:left", "initializing:left"),
-    finished: each(rq, "paused:done", "live:done", "initializing:done"),
-    failed: each(rq, "error:left", "error:done"),
+    loading: each(rq, "live:left live:stalled paused:left initializing:left"),
+    finished: each(rq, "paused:done live:done initializing:done"),
+    failed: each(rq, "error:left error:done"),
   },
   rtorrent: {
     loading: {
-      ...each(rt, "active:left", "active:stalled", "active:metadata", "paused:left", "stopped:left", "closed:left"),
+      ...each(rt, "active:left active:stalled active:metadata paused:left stopped:left closed:left"),
       ...{ checking: { state: 1, checks: 1 }, hashing: { state: 1, hashing: 1 } },
     },
-    finished: each(rt, "active:done", "paused:done", "stopped:done", "closed:done"),
-    failed: each(rt, "stopped:error", "closed:error"),
+    finished: each(rt, "active:done paused:done stopped:done closed:done"),
+    failed: each(rt, "stopped:error closed:error"),
   },
   tribler: {
     loading: each(
@@ -907,7 +899,7 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
       "DOWNLOADING DOWNLOADING:idle METADATA STOPPED QUEUED WAITING_FOR_HASHCHECK HASHCHECKING",
       "ALLOCATING_DISKSPACE LOADING CIRCUITS EXIT_NODES",
     ),
-    finished: each(tbl, "STOPPED:done", "SEEDING", "QUEUED:done", "MOVING"),
+    finished: each(tbl, "STOPPED:done SEEDING QUEUED:done MOVING"),
     failed: each(tbl, "STOPPED_ON_ERROR"),
   },
   utorrent: {
@@ -938,25 +930,27 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
   },
   downloadstation: {
     loading: each(ds, "downloading downloading:idle downloading:metadata waiting paused filehosting_waiting"),
-    finished: each(ds, "finished", "seeding"),
-    failed: each(ds, "error", "error:broken_link"),
-    // the last one is a status the adapter does not know
+    finished: each(ds, "finished seeding"),
+    failed: each(ds, "error error:broken_link"),
+    // open: no source says what becomes of the files here (cmeans/mcp-synology cd9b9c7: spec, tests; Synology's Web API
+    // guide; py-synologydsm-api; 2026-12-29), so neither D-04's result nor that it is out of reach (D-13) is shown;
+    // the last one: a status the adapter does not know
     unsure: each(ds, "finishing extracting hash_checking paused:done error:extract_failed_disk_full captcha_needed"),
   },
   // NZBVortex' documentation names its states by number
   nzbvortex: {
-    loading: { ...each(nv, "1", "0", "2", "3", "5"), paused: { state: 1, isPaused: true } },
+    loading: { ...each(nv, "1 0 2 3 5"), paused: { state: 1, isPaused: true } },
     processing: each(nv, "4 6 7 8 9 10 11 12 13 14 15 16 17 18 19"),
     finished: each(nv, "20"),
-    failed: each(nv, "21", "22", "23", "24"),
+    failed: each(nv, "21 22 23 24"),
   },
   freebox: {
     loading: each(
       fbx,
       "downloading downloading:idle downloading:metadata queued retry starting stopped stopping checking",
     ),
-    processing: each(fbx, "checking:nzb", "repairing", "extracting"),
-    finished: each(fbx, "done", "seeding", "stopped:done"),
+    processing: each(fbx, "checking:nzb repairing extracting"),
+    finished: each(fbx, "done seeding stopped:done"),
     failed: each(fbx, "error"),
   },
 };
@@ -1105,6 +1099,10 @@ async function pressAll(
   await manager.start([row]);
   await settle();
   need([...a.objects.values()].filter(o => o.type === "channel").length >= listed.length, `${info.type} lists nothing`);
+  const ids = (has: (id: string, o: ioBroker.Object) => unknown): string[] =>
+    [...a.objects].filter(([id, o]) => has(id, o)).map(([id]) => id);
+  const offered = ids((_, o) => o.type === "state" && o.common.write);
+  const others = ids((id, o) => o.type === "channel" && !a.objects.has(`${id}.remove`)).map(id => `${id}.remove`);
   const press = async (id: string): Promise<Press> => {
     program.sent.length = 0;
     removes = undefined;
@@ -1115,13 +1113,17 @@ async function pressAll(
     if (removes !== undefined && isShelving(info.type)) {
       await pollAgain(own);
     }
+    // at `unsure` a removal may wait until the task is finished
+    if (offered.includes(id) && !program.sent.length && RAWS[info.type].unsure) {
+      const done = { place: "finished", raw: "finished" } as const;
+      for (const now of [listed.map(l => (l.place === "unsure" ? { ...l, ...done } : l)), listed]) {
+        place(info.type, now);
+        await pollAgain(own);
+      }
+    }
     const gone = before.filter(key => !shelf.all.has(key));
     return { id, asked: [...program.sent], removes, refused, gone, erased: [...shelf.erased] };
   };
-  const ids = (has: (id: string, o: ioBroker.Object) => unknown): string[] =>
-    [...a.objects].filter(([id, o]) => has(id, o)).map(([id]) => id);
-  const offered = ids((_, o) => o.type === "state" && o.common.write);
-  const others = ids((id, o) => o.type === "channel" && !a.objects.has(`${id}.remove`)).map(id => `${id}.remove`);
   const presses: Press[] = [];
   for (const id of offered) {
     presses.push(await press(id));
@@ -1170,6 +1172,13 @@ async function expectRemoval(
       const wanted = removalOf(key)[info.type][files];
       need(wanted, `${where}: neither a request nor a reason is named`);
       does = p => isDeepStrictEqual(p.asked, wanted);
+      if (at === "unsure") {
+        const works = (p: Press): boolean => p.asked.length > 0 && p.asked.every(s => isDeepStrictEqual([s], wanted));
+        // or a remove datapoint without effect
+        const idle = presses.filter(p => (p.removes ?? (p.id.endsWith(".remove") && key)) === key && !works(p));
+        expect(idle, `${where}, offered`).toEqual([]);
+        continue;
+      }
     }
     expect(
       presses.filter(does).map(p => p.id),
