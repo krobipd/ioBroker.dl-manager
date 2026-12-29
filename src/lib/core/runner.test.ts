@@ -712,8 +712,8 @@ describe("ProgramRunner: a removal that waits until the program has processed th
     /** What its driver did before the download was removed. */
     prepared: string[];
     lines: { level: string; msg: string }[];
-    /** What the driver says of the removal, what the program lists, and what the driver's two calls fail with. */
-    now: { when: Removable; list: DownloadItem[]; complete: boolean; prepare?: Error; command?: Error };
+    /** What the driver says of the removal, what the program lists, and what the driver's calls fail with. */
+    now: { when: Removable; list: DownloadItem[]; complete: boolean; poll?: Error; prepare?: Error; command?: Error };
     /** One poll and all that follows from it. */
     poll: () => Promise<void>;
     press: (deleteFiles?: boolean) => Promise<string>;
@@ -726,7 +726,9 @@ describe("ProgramRunner: a removal that waits until the program has processed th
     const clock = new ManualClock();
     const deps = makeDeps(clock);
     const prepared: string[] = [];
-    const driver = makeDriver(() => Promise.resolve({ ...SNAP, items: now.list, complete: now.complete }));
+    const driver = makeDriver(() =>
+      now.poll ? Promise.reject(now.poll) : Promise.resolve({ ...SNAP, items: now.list, complete: now.complete }),
+    );
     driver.removable = () => now.when;
     driver.prepareRemoval = key => {
       prepared.push(key);
@@ -908,6 +910,14 @@ describe("ProgramRunner: a removal that waits until the program has processed th
     w.ends();
     await w.poll();
     expect(w.commands).toEqual([]);
+  });
+
+  it("remembers no removal once the program refused the login — it would never get its turn", async () => {
+    const w = await world();
+    w.now.poll = new AuthError("401");
+    await w.poll();
+    await expect(w.press()).rejects.toThrow("fake-a: the program refused the login");
+    expect([w.prepared, w.commands]).toEqual([[], []]);
   });
 
   it("removes it with or without its files as it was asked for at the press", async () => {

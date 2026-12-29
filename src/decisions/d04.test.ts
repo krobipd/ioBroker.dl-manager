@@ -104,8 +104,8 @@ vi.mock("@iobroker/adapter-core", () => ({
   I18n: { getTranslatedObject: (key: string) => ({ en: key }), translate: (key: string) => key },
 }));
 
-// Each program's client is replaced by one that lists the downloads as the program does and records what it is sent —
-// this guard checks what the driver asks the program, not the wire.
+// Each program's client is replaced by one that lists the downloads as the program does and records what it is sent:
+// checked is what the driver asks, not the wire.
 vi.mock("../lib/programs/qbittorrent/client", () => ({
   QbClient: class {
     needsLogin = false;
@@ -142,8 +142,8 @@ vi.mock("../lib/programs/deluge/client", () => ({
     }
   },
 }));
-// These three keep a removed download in another list of theirs when they are asked the wrong way: their stand-ins carry
-// the removal out on {@link shelf} and answer the driver's own polls from it.
+// Asked the wrong way, these three keep a removed download in another list: their stand-ins carry the removal out on
+// {@link shelf} and answer the driver's polls from it.
 vi.mock("../lib/programs/sabnzbd/client", () => ({
   SabClient: class {
     call(params: Record<string, string>): Promise<Entry> {
@@ -409,7 +409,7 @@ vi.mock("../lib/programs/jdownloader/cloud", async importOriginal => ({
   JdCloudTransport: JdTransport,
 }));
 
-/** The object and state store of an instance, in memory — this guard's own copy (a guard imports no test code). */
+/** The object and state store of an instance, in memory — this guard's own (a guard imports no test code). */
 class Memory implements ManagerAdapter {
   readonly namespace = "dl-manager.0";
   readonly objects = new Map<string, ioBroker.Object>();
@@ -532,8 +532,8 @@ const [GENERAL, generalField] = Object.entries(settingsPage).find(([, f]) => ger
 type State = "loading" | "finished" | "failed";
 const STATES: readonly State[] = ["loading", "finished", "failed"];
 /**
- * Every place a download can stand at: a state, or — where the program removes it in another way there — the work after
- * the download, a link NZBGet has not made a job of yet or could not, a failed job whose folder NZBGet keeps.
+ * Where a download can stand: a state, or — where its program removes it in another way — the work after the download, a
+ * link NZBGet has not made a job of yet or could not, a failed job whose folder NZBGet keeps.
  */
 type Place = State | "processing" | "link" | "failedLink" | "folderKept";
 /** The places of a download that has loaded nothing: whether its files go is no question there. */
@@ -550,7 +550,7 @@ interface Sent {
 /** What the removal asks the program with the switch off (`keep`) and on (`delete`). */
 type Removal = Partial<Record<Files, readonly Sent[]>>;
 
-// the program cannot delete the files of a download that stands at one of these places
+// the program cannot delete the files of a download at one of these places
 const neverDeletes = (reason: string, ...places: Place[]): Partial<Record<Place, { delete: string }>> =>
   Object.fromEntries(places.map(at => [at, { delete: reason }]));
 /** Download Station, for an unfinished task. */
@@ -558,10 +558,9 @@ const DISCARDS =
   "without force_complete delete discards what the task loaded (cmeans spec delete_download, HTTP tasks)";
 
 /**
- * What a program cannot reach when it removes a download, and why, as its own source or measurement shows it. Core
- * decision D-13 takes the remove datapoint away there: this guard checks that nothing is offered and a command from
- * outside is refused. Everything not named here has to work, at once or as soon as the program is through with the
- * download.
+ * What a program cannot reach when it removes a download, and why, as its source or a measurement shows. Core decision
+ * D-13 takes the remove datapoint away there: nothing is offered and a command from outside is refused.
+ * Everything not named here has to work, at once or as soon as the program is through with the download.
  */
 const CANNOT: Partial<Record<ProgramType, Partial<Record<Place, Partial<Record<Files, string>>>>>> = {
   sabnzbd: neverDeletes(
@@ -597,8 +596,8 @@ const CANNOT: Partial<Record<ProgramType, Partial<Record<Place, Partial<Record<F
 const ask = (method: string, params?: unknown): readonly Sent[] => [{ method, params }];
 
 /**
- * The programs with more than one list, and the one where the same request keeps or deletes the files by where the task
- * stands. Their stand-ins carry a removal out, so what counts there is the result.
+ * The programs with more than one list, and the one where the same request keeps or deletes the files. Their stand-ins
+ * carry a removal out: what counts is the result.
  */
 const SHELVING = ["sabnzbd", "nzbget", "aria2", "downloadstation"] as const;
 type Shelving = (typeof SHELVING)[number];
@@ -644,7 +643,7 @@ function removalOf(key: string): Record<Exclude<ProgramType, Shelving>, Removal>
   };
 }
 
-/** Raw statuses of a program, each with a download in it as the program lists it. */
+/** Raw statuses of a program, each with a download in it. */
 type Raws = Readonly<Record<string, Entry>>;
 // each raw status with a download in it — several may stand in one text
 const each = (entry: (raw: string) => Entry, ...raws: string[]): Raws =>
@@ -727,8 +726,7 @@ const dl = (raw: string): Entry => {
 };
 // `q:<status>` in the queue, `h:<status>` in the history
 const sab = (raw: string): Entry => ({ status: raw.slice(2) });
-// `q:<status>` in the queue, `h:<status>` in the history; what a history entry says beside it decides its status text
-// (DownloadInfo.cpp MakeTextStatus)
+// the same; what a history entry says beside it decides its status text (DownloadInfo.cpp MakeTextStatus)
 const nzb =
   (more: Entry = {}) =>
   (raw: string): Entry => ({
@@ -796,7 +794,8 @@ const bits = (value: number, more: Entry = {}): Entry => ({ bits: value, ...more
 const whole: Entry = { progress: 1000 };
 
 /**
- * Every raw status a program can report, by where a download in it stands — as the program's own answer lists it. A type
+ * Every raw status of a download, by where it stands — as the program's own answer lists it. What is deleted there
+ * already (NZBGet's `DELETED/…`, aria2's `removed`) is none: the adapter does not list it (both map.test.ts). A type
  * without its program fails the type check.
  */
 type Program = Readonly<Record<State, Raws> & Partial<Record<Place, Raws>>>;
@@ -963,7 +962,7 @@ const RAWS: Readonly<Record<ProgramType, Program>> = {
   },
 };
 
-// how the programs name a download, all in one entry: each driver reads its own fields
+// how the programs name a download, all in one: each driver reads its own fields
 const named = (type: ProgramType, key: string): Entry => ({
   ...{ hash: key, hash_string: key, info_hash: key, infohash: key, gid: key, nzo_id: key, fid: Number(key) },
   ...{ uuid: Number(key), NZBID: Number(key), id: type === "downloadstation" ? key : Number(key), type: "bt" },
@@ -1029,7 +1028,7 @@ function cardSwitch(
   return Object.entries(items).find(([, f]) => german(f.label) === SWITCH);
 }
 
-// the program row the card stores; without a choice the card's question is left as the dialog opened
+// the row the card stores; without a choice the card's question is left as the dialog opened
 function storedCard(info: ProgramInfo, choice: boolean | undefined): Record<string, unknown> {
   const { dialog, mode } = dialogOf(info);
   const field = cardSwitch(info)?.[0];
@@ -1037,7 +1036,7 @@ function storedCard(info: ProgramInfo, choice: boolean | undefined): Record<stri
   return formToRow(dialog, formFromData(answer, emptyForm(dialog)), `${info.type}-nas`);
 }
 
-/** The two downloads of the cases that ask for a state alone: the first raw status the program has for it. */
+/** The two downloads of the cases that ask for a state alone: in the program's first raw status for it. */
 const KEYS = ["42", "43"];
 const two = (type: ProgramType, state: State): Listed[] =>
   KEYS.map(key => ({ key, place: state, raw: Object.keys(RAWS[type][state])[0] }));
@@ -1064,21 +1063,21 @@ interface Press {
   removes: string | undefined;
   /** The driver refused it. */
   refused: boolean;
-  /** Of a program of {@link SHELVING}: the downloads no list has any more after it, and whose files are gone. */
+  /** Of a program of {@link SHELVING}: the downloads in no list any more, and those whose files are gone. */
   gone: string[];
   erased: string[];
 }
 
 /**
- * Starts the adapter's manager with one program — its real driver, polling the program's own lists — and presses every
- * writable datapoint of the program, then the remove datapoint of every channel without one, as a command from outside
- * would. Only a removal goes on to the driver.
+ * Starts the manager with one program — its real driver, polling the program's own lists — and presses every writable
+ * datapoint, then the remove datapoint of every channel without one, as a command from outside would. Only a removal
+ * goes on to the driver.
  *
  * @param info a program of the catalog
- * @param choice the settings page's switch and the card's own
- * @param listed the downloads
- * @param row the stored program row
- * @returns what each press did, what each command from outside did, and the instance's objects
+ * @param choice its switches
+ * @param listed its downloads
+ * @param row its stored row
+ * @returns the presses, the commands from outside, and the instance's objects
  */
 async function pressAll(
   info: ProgramInfo,
@@ -1165,13 +1164,13 @@ async function pressAll(
 
 /**
  * Presses everything a program offers and holds each download's removal against {@link removalOf} or, at a program of
- * {@link SHELVING}, against what became of it — or, where {@link CANNOT} names a reason (core decision D-13), checks
- * that no removal is offered and one from outside is refused.
+ * {@link SHELVING}, against what became of it — or, where {@link CANNOT} names a reason (D-13), checks that no removal
+ * is offered, not even one that would wait for ever, and one from outside is refused.
  *
  * @param info a program of the catalog
- * @param listed the downloads
- * @param choice the settings page's switch and the card's own
- * @param files what the two switches come to
+ * @param listed its downloads
+ * @param choice its switches
+ * @param files what they come to
  */
 async function expectRemoval(
   info: ProgramInfo,
@@ -1180,9 +1179,13 @@ async function expectRemoval(
   files: Files,
 ): Promise<void> {
   const { presses, outside } = await pressAll(info, choice, listed);
+  const cannot = (at: Place): boolean => CANNOT[info.type]?.[at]?.[files] !== undefined;
+  const offers = presses.filter(p => p.id.endsWith(".remove")).length;
+  const can = listed.filter(l => !cannot(l.place)).length;
+  expect(offers, `${info.type} ${files}: offered`).toBeLessThanOrEqual(can);
   for (const { key, place: at, raw } of listed) {
     const where = `${info.type} ${at} ${raw}, switch ${JSON.stringify(choice)}, download ${key}`;
-    if (CANNOT[info.type]?.[at]?.[files] !== undefined) {
+    if (cannot(at)) {
       expect(
         presses.filter(p => p.removes === key).map(p => p.id),
         `${where} — not offered (D-13)`,
