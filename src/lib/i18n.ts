@@ -16,18 +16,7 @@ export type I18nKey = keyof typeof translations;
  * @param args Values for the `%s` placeholders of that key, substituted in every language
  */
 export function tName(key: I18nKey, ...args: (string | number)[]): ioBroker.StringOrTranslated {
-  if (!args.length) {
-    return I18n.getTranslatedObject(key);
-  }
-  // adapter-core 3.4.3 puts every argument into the first `%s` of the untouched text — only the last one survives and
-  // the other placeholders stay. So ask for the texts with their placeholders and fill them in order here.
-  const texts = I18n.getTranslatedObject(key, "%s");
-  if (typeof texts === "string") {
-    return fill(texts, args);
-  }
-  return Object.fromEntries(
-    Object.entries(texts).map(([lang, text]) => [lang, fill(text, args)]),
-  ) as ioBroker.Translated;
+  return I18n.getTranslatedObject(key, ...args);
 }
 
 /**
@@ -42,17 +31,6 @@ export function tNameOf(owner: string, key: I18nKey): ioBroker.Translated {
   return Object.fromEntries(
     Object.entries(I18n.getTranslatedObject(key)).map(([lang, text]) => [lang, `${owner}: ${text}`]),
   ) as ioBroker.Translated;
-}
-
-/**
- * The text with its `%s` placeholders filled in order.
- *
- * @param text a text with placeholders
- * @param args the values
- */
-function fill(text: string, args: readonly (string | number)[]): string {
-  // a function as replacement: a value such as `$&` stays as it is (a string would be read as a replacement pattern)
-  return args.reduce<string>((out, arg) => out.replace("%s", () => String(arg)), text);
 }
 
 /**
