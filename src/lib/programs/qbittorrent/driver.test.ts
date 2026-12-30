@@ -3,7 +3,7 @@ import { startFixtureServer, type RecordedCall } from "../../../../test/helpers/
 import { loadFixture } from "../../../../test/helpers/fixtures";
 import { firstUrl } from "../../../../test/helpers/first-url";
 import { memoryPauseStore } from "../../core/emulated-pause";
-import { AuthError, ProtocolError } from "../../core/errors";
+import { AuthError, ProtocolError, UnreachableError } from "../../core/errors";
 import type { ProgramConfig } from "../../core/model";
 import { QbDriver } from "./driver";
 import { mapQbState, statusTable } from "./map";
@@ -443,6 +443,63 @@ describe("qBittorrent driver", () => {
       await d.poll();
       const syncs = s.calls.filter(c => c.path === "/api/v2/sync/maindata");
       expect(syncs.at(-1)?.query).toBe("rid=0");
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("hands its own pause to the session pause of a qBittorrent updated to 5.3 meanwhile, so its end starts everything (K4)", async () => {
+    let version = "5.2.3";
+    let down = false;
+    let session = false;
+    const torrents: QbTorrents = {
+      a: { name: "a", state: "downloading" },
+      u: { name: "u", state: "stoppedDL" },
+    };
+    const s = await startFixtureServer(call => {
+      if (down) {
+        return { status: 503 };
+      }
+      if (call.path === "/api/v2/auth/login") {
+        return { status: 204, body: "", headers: { "set-cookie": "SID=abc; HttpOnly" } };
+      }
+      if (call.path === "/api/v2/app/version") {
+        return { body: `v${version}` };
+      }
+      if (call.path === "/api/v2/sync/maindata") {
+        const server_state = version === "5.2.3" ? {} : { session_state: session };
+        return { body: { rid: 1, full_update: true, torrents, server_state } };
+      }
+      if (call.path.endsWith("Session")) {
+        session = call.path.endsWith("/pauseSession");
+      }
+      if (call.path === "/api/v2/torrents/start") {
+        // a torrent started in a paused session does not load before the session goes on
+        expect(session).toBe(true);
+        torrents.a.state = "stalledDL";
+      }
+      return { body: "" };
+    });
+    const store = memoryPauseStore();
+    try {
+      const d = new QbDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store });
+      await d.poll();
+      await d.command({ kind: "pauseAll" });
+      torrents.a.state = "stoppedDL";
+      await d.poll();
+      down = true;
+      await expect(d.poll()).rejects.toThrow(UnreachableError);
+      down = false;
+      version = "5.3.0";
+      const paused = await d.poll();
+      expect([paused.status.paused, ...paused.items.map(i => i.status)]).toEqual([true, "paused", "paused"]);
+      // what the user had stopped is not started
+      expect(hashesOf(s, "start")).toEqual(["a"]);
+      expect(await store.load()).toEqual({ paused: false, keys: [] });
+      await d.command({ kind: "resumeAll" });
+      const after = await d.poll();
+      expect([after.status.paused, ...after.items.map(i => i.status)]).toEqual([false, "waiting", "paused"]);
+      expect(s.calls.filter(call => call.path === "/api/v2/transfer/pauseSession")).toHaveLength(1);
     } finally {
       await s.close();
     }

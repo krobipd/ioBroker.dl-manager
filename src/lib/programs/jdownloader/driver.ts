@@ -1,6 +1,7 @@
 import { errText } from "../../err-text";
 import { ProtocolError } from "../../core/errors";
 import { ProgramVersion } from "../../core/version";
+import { waitFor } from "../../core/wait";
 import type { Capability, Command, ProgramDriver, ProgramSnapshot, DriverDeps, ProgramConfig } from "../../core/model";
 import { GENERAL_SETTINGS, jdBaseUrl, JdLocalTransport, type JdTransport } from "./client";
 import { JdCloudTransport } from "./cloud";
@@ -136,12 +137,7 @@ export class JdDriver implements ProgramDriver {
           : this.api.call("/downloadcontroller/stop"));
         return;
       }
-      await new Promise<void>(resolve => {
-        // the adapter refuses a timer while it stops — then there is nothing left to wait for
-        if (this.deps.setTimeout(resolve, START_WAIT_MS) === undefined) {
-          resolve();
-        }
-      });
+      await waitFor(this.deps, START_WAIT_MS);
     }
   }
 
@@ -210,12 +206,6 @@ export class JdDriver implements ProgramDriver {
     }
     let stopped = false;
     let id: number | undefined;
-    const pause = (): Promise<void> =>
-      new Promise(resolve => {
-        if (!this.deps.setTimeout(resolve, RESUBSCRIBE_MS)) {
-          resolve();
-        }
-      });
     const loop = async (): Promise<void> => {
       while (!stopped) {
         try {
@@ -235,7 +225,7 @@ export class JdDriver implements ProgramDriver {
           id = undefined;
           if (!stopped) {
             this.deps.log.debug(`jdownloader: event channel interrupted: ${errText(err)}`);
-            await pause();
+            await waitFor(this.deps, RESUBSCRIBE_MS);
           }
         }
       }

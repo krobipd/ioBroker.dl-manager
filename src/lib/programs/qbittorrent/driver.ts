@@ -93,6 +93,13 @@ export class QbDriver implements ProgramDriver {
       this.versionStale = false;
       this.maindata.reset();
     }
+    if (hasSessionPause(this.version) && (await this.pause.isPaused())) {
+      // updated to 5.3 while the adapter held it: its own pause takes over, and what the adapter stopped waits in it (K4)
+      await this.client.post("transfer/pauseSession");
+      await this.pause.resume(async keys => {
+        await this.client.post(this.verbs.start, { hashes: keys.join("|") });
+      });
+    }
     this.maindata.apply((await this.client.get(`sync/maindata?rid=${this.maindata.rid}`)).json());
     const listed = new Set(Object.keys(this.maindata.torrents));
     const debug = (m: string): void => this.deps.log.debug(m);

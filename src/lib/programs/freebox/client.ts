@@ -4,6 +4,7 @@ import { recordIn } from "../../core/answer";
 import { AuthError, ProtocolError, UnreachableError } from "../../core/errors";
 import { HttpClient, type HttpRequest, type HttpResponse, type HttpTimers } from "../../core/http";
 import type { ProgramConfig } from "../../core/model";
+import { waitFor } from "../../core/wait";
 import { asRecord, asText } from "../../core/units";
 import { errText } from "../../err-text";
 import { baseUrl, catalogEntry, type Endpoint } from "../catalog";
@@ -386,24 +387,11 @@ export async function pairFreebox(
       if (waited >= pace.maxMs) {
         return { refused: "timeout" };
       }
-      if (!(await pause(timers, pace.everyMs))) {
+      if (!(await waitFor(timers, pace.everyMs))) {
         throw new UnreachableError("the adapter stopped while the Freebox waited for its confirmation");
       }
     }
   } finally {
     http.close();
   }
-}
-
-/**
- * @param timers the adapter's timers
- * @param ms how long
- * @returns true after the pause, false at once when the adapter refuses a timer (it stops)
- */
-function pause(timers: HttpTimers, ms: number): Promise<boolean> {
-  return new Promise(resolve => {
-    if (timers.setTimeout(() => resolve(true), ms) === undefined) {
-      resolve(false);
-    }
-  });
 }

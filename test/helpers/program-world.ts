@@ -4,7 +4,7 @@
  * {@link world} and carries out the commands on it. Where a program keeps an old value beside a new state — the last
  * rate of a paused torrent, a tracker's message on a healthy one, the finish time of a recheck — the answer carries it.
  */
-import { ProtocolError } from "../../src/lib/core/errors";
+import { ProtocolError, UnreachableError } from "../../src/lib/core/errors";
 
 /** The situations a download can be in, whatever the program. */
 export const SITUATIONS = [
@@ -48,11 +48,14 @@ class World {
   public held = false;
   /** qBittorrent's version — 5.3 has a pause of its own, an older one gets the adapter's. */
   public qbVersion = "v5.3.1";
+  /** How many calls that start downloads still reach the program — then the connection breaks off. */
+  public startsLeft = Infinity;
 
   /** @param downloads the situations, keys 1, 2, 3 … */
   public set(...downloads: Situation[]): void {
     this.downloads = new Map(downloads.map((s, i) => [String(i + 1), s]));
     this.held = false;
+    this.startsLeft = Infinity;
   }
 
   /**
@@ -73,8 +76,11 @@ class World {
     }
   }
 
-  /** @param keys the downloads the program starts */
+  /** @param keys the downloads the program starts with one call */
   public start(...keys: string[]): void {
+    if (this.startsLeft-- <= 0) {
+      throw new UnreachableError("the connection broke off");
+    }
     for (const k of keys) {
       const s = this.downloads.get(k);
       if (s === "stopped") {
@@ -826,13 +832,17 @@ export class UtClient {
    */
   public call(query: string): Promise<Record<string, unknown>> {
     const action = /^action=(\w+)/.exec(query)?.[1];
+    const woken: string[] = [];
     for (const [, k] of query.matchAll(/hash=([^&]+)/g)) {
       if (action === "pause" && RUNS.has(world.downloads.get(k) ?? "failed")) {
         world.stop(k);
         this.paused.add(k);
       } else if ((action === "unpause" && this.paused.delete(k)) || (action === "start" && !this.paused.has(k))) {
-        world.start(k);
+        woken.push(k);
       }
+    }
+    if (woken.length) {
+      world.start(...woken);
     }
     if (query !== "list=1") {
       return resolve({ settings: [] });

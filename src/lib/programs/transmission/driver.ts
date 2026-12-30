@@ -24,7 +24,6 @@ const FIELDS = [
   "added_date",
   "done_date",
   "labels",
-
   "metadata_percent_complete",
 ];
 

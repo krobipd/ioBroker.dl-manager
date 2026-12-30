@@ -46,8 +46,8 @@ export function memoryPauseStore(initial: PauseState = { paused: false, keys: []
 }
 
 /**
- * A global pause for programs that do not have one (Transmission, aria2, qBittorrent < 5.3 — plan § 5.3): stop what
- * runs, remember exactly those, resume exactly those. While it holds, the program starts nothing, as with a pause of its
+ * A global pause for programs that do not have one (every one but JDownloader, Deluge, SABnzbd, NZBGet, pyLoad and
+ * qBittorrent from 5.3 on): stop what runs, remember exactly those, resume exactly those. While it holds, the program starts nothing, as with a pause of its
  * own (krobi 2026-12-23 11:44; how those programs treat a single start: recordings `paused-single-started`): a download
  * added or started meanwhile, by whomever, also while the adapter was away, is stopped and runs when the pause ends.
  */

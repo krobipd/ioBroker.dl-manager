@@ -4,6 +4,7 @@ import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError } from "../../core/errors";
 import type { Capability, Command, DriverDeps, ProgramConfig, ProgramDriver, ProgramSnapshot } from "../../core/model";
 import { num, toKiB } from "../../core/units";
+import { ProgramVersion } from "../../core/version";
 import { UtClient } from "./client";
 import { isRunning, PAUSED, runs, toSnapshot, torrentOf } from "./map";
 
@@ -39,8 +40,7 @@ export class UtDriver implements ProgramDriver {
   private readonly client: UtClient;
   private readonly pause: EmulatedPause;
   private readonly debug: (msg: string) => void;
-  /** µTorrent's version, read with the first query and again after a failed one; null = read it. */
-  private version: string | null = null;
+  private readonly version = new ProgramVersion();
   /**
    * This build does not know `getversion` — the build number of every answer is its version. It stays across a failed
    * poll (not again: reset it there — such a build would be asked for `getversion` on every poll, test of 0e066d2).
@@ -60,26 +60,31 @@ export class UtDriver implements ProgramDriver {
   }
 
   /** @returns one complete query */
-  public async poll(): Promise<ProgramSnapshot> {
-    try {
-      this.version ??= await this.readVersion();
-      const list = await this.client.call("list=1");
-      const settings = await this.client.call("action=getsettings");
-      const torrents = listIn(list.torrents, "µTorrent's torrent list").map(torrentOf);
-      this.statuses = new Map(torrents.map(t => [t.hash, t.status]));
-      const paused = await this.pause.observe(
-        new Set(torrents.filter(isRunning).map(t => t.hash)),
-        new Set(this.statuses.keys()),
-        k => this.client.call(`action=pause&${hashes([k])}`),
-        (k, err) => this.debug(`utorrent: ${k} not paused — ${errText(err)}`),
-      );
-      const build = num(list.build);
-      const version = this.version || (build === null ? "" : String(build));
-      return this.pause.shown(toSnapshot(version, torrents, settings.settings, paused, this.debug));
-    } catch (err: unknown) {
-      this.version = null;
-      throw err;
-    }
+  public poll(): Promise<ProgramSnapshot> {
+    return this.version.poll(
+      () => this.readVersion(),
+      version => this.query(version),
+    );
+  }
+
+  /**
+   * @param version the program's version
+   * @returns one complete query
+   */
+  private async query(version: string): Promise<ProgramSnapshot> {
+    const list = await this.client.call("list=1");
+    const settings = await this.client.call("action=getsettings");
+    const torrents = listIn(list.torrents, "µTorrent's torrent list").map(torrentOf);
+    this.statuses = new Map(torrents.map(t => [t.hash, t.status]));
+    const paused = await this.pause.observe(
+      new Set(torrents.filter(isRunning).map(t => t.hash)),
+      new Set(this.statuses.keys()),
+      k => this.client.call(`action=pause&${hashes([k])}`),
+      (k, err) => this.debug(`utorrent: ${k} not paused — ${errText(err)}`),
+    );
+    const build = num(list.build);
+    const shown = version || (build === null ? "" : String(build));
+    return this.pause.shown(toSnapshot(shown, torrents, settings.settings, paused, this.debug));
   }
 
   /** @param cmd the command */

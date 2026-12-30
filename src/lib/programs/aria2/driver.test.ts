@@ -421,7 +421,7 @@ describe("aria2 details", () => {
     }
   });
 
-  it("keeps the downloads it paused when one ended meanwhile, and fails only when none could be paused (review B7)", async () => {
+  it("keeps the downloads it paused when one ended meanwhile, and holds the pause when aria2 refused every one (review B7, D-13)", async () => {
     const lists: Record<string, unknown> = {
       "aria2.tellActive": [
         { gid: "a", status: "active" },
@@ -440,8 +440,12 @@ describe("aria2 details", () => {
       lists["aria2.tellActive"] = [{ gid: "c", status: "active" }];
       const other = new AriaDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: lone }, noSocket);
       await other.poll();
-      await expect(other.command({ kind: "pauseAll" })).rejects.toThrow(/cannot be paused now/);
-      expect(await lone.load()).toEqual({ paused: false, keys: [] });
+      await other.command({ kind: "pauseAll" });
+      expect(await lone.load()).toEqual({ paused: true, keys: [] });
+      // the next poll tries the one that still runs again
+      const from = s.calls.length;
+      expect((await other.poll()).status.paused).toBe(true);
+      expect(s.calls.slice(from).filter(call => call.body.includes('"aria2.pause"'))).toHaveLength(1);
     } finally {
       await s.close();
     }
@@ -460,6 +464,34 @@ describe("aria2 details", () => {
       expect(await store.load()).toEqual({ paused: true, keys: ["a"] });
       await d.command({ kind: "resumeAll" });
       expect(await store.load()).toEqual({ paused: false, keys: [] });
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("keeps what is not started yet when the connection breaks off while the pause ends (K4)", async () => {
+    let down = false;
+    const s = await startFixtureServer(call => {
+      if (down) {
+        return { status: 503 };
+      }
+      const { method, params, id } = JSON.parse(call.body) as { method: string; params: unknown[]; id: string };
+      const waiting = ["a", "b", "c"].map(gid => ({ gid, status: "paused" }));
+      const answer = (name: string): unknown =>
+        name === "aria2.getVersion" ? { version: "1.37.0" } : name === "aria2.tellWaiting" ? waiting : [];
+      const result =
+        method === "system.multicall"
+          ? (params[0] as { methodName: string }[]).map(sub => [answer(sub.methodName)])
+          : "OK";
+      down = method === "aria2.unpause";
+      return { body: { jsonrpc: "2.0", id, result } };
+    });
+    const store = memoryPauseStore({ paused: true, keys: ["a", "b", "c"] });
+    try {
+      const d = new AriaDriver(cfg(s.baseUrl), { ...timers, log, pauseStore: store }, noSocket);
+      await d.poll();
+      await expect(d.command({ kind: "resumeAll" })).rejects.toThrow(UnreachableError);
+      expect(await store.load()).toEqual({ paused: true, keys: ["b", "c"], started: ["a"] });
     } finally {
       await s.close();
     }

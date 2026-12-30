@@ -3,6 +3,7 @@ import { listIn, recordIn } from "../../core/answer";
 import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError } from "../../core/errors";
 import type { Capability, Command, DriverDeps, ProgramConfig, ProgramDriver, ProgramSnapshot } from "../../core/model";
+import { ProgramVersion } from "../../core/version";
 import { HkClient } from "./client";
 import { isRunning, PAUSED, STARTED, toSnapshot, torrentOf, type HkTorrent } from "./map";
 
@@ -38,8 +39,7 @@ export class HkDriver implements ProgramDriver {
   private readonly client: HkClient;
   private readonly pause: EmulatedPause;
   private readonly debug: (msg: string) => void;
-  /** Hadouken's version, read with the first query and again after a failed one; null = read it. */
-  private version: string | null = null;
+  private readonly version = new ProgramVersion();
   /** The status bits of the last list, by hash. */
   private statuses = new Map<string, number>();
   /**
@@ -59,23 +59,28 @@ export class HkDriver implements ProgramDriver {
   }
 
   /** @returns one complete query */
-  public async poll(): Promise<ProgramSnapshot> {
-    try {
-      this.version ??= await this.readVersion();
-      const torrents = await this.list();
-      const settings = recordIn(await this.client.call("webui.getSettings"), "Hadouken's settings").settings;
-      const running = new Set(torrents.filter(isRunning).map(t => t.hash));
-      const paused = await this.pause.observe(
-        running,
-        new Set(this.statuses.keys()),
-        k => this.halt([k], false),
-        (k, err) => this.debug(`hadouken: ${k} not paused — ${errText(err)}`),
-      );
-      return this.pause.shown(toSnapshot(this.version, torrents, settings, paused, this.debug));
-    } catch (err: unknown) {
-      this.version = null;
-      throw err;
-    }
+  public poll(): Promise<ProgramSnapshot> {
+    return this.version.poll(
+      () => this.readVersion(),
+      version => this.query(version),
+    );
+  }
+
+  /**
+   * @param version the program's version
+   * @returns one complete query
+   */
+  private async query(version: string): Promise<ProgramSnapshot> {
+    const torrents = await this.list();
+    const settings = recordIn(await this.client.call("webui.getSettings"), "Hadouken's settings").settings;
+    const running = new Set(torrents.filter(isRunning).map(t => t.hash));
+    const paused = await this.pause.observe(
+      running,
+      new Set(this.statuses.keys()),
+      k => this.halt([k], false),
+      (k, err) => this.debug(`hadouken: ${k} not paused — ${errText(err)}`),
+    );
+    return this.pause.shown(toSnapshot(version, torrents, settings, paused, this.debug));
   }
 
   /** @param cmd the command */

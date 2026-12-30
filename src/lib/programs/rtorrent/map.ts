@@ -62,7 +62,6 @@ export interface RtTorrent {
   up: number | null;
   /** Ratio in thousandths (Sonarr RTorrent.cs: `Ratio / 1000.0`). */
   ratio: number | null;
-
   /** The program's message — a tracker answer or an error. */
   message: string;
   /** ruTorrent's label. */
@@ -105,7 +104,6 @@ export function torrentOf(row: unknown): RtTorrent {
     down: nonNegative(r[10]),
     up: nonNegative(r[11]),
     ratio: nonNegative(r[13]),
-
     message: text(15),
     label: text(16),
     loaded: num(r[17]),
@@ -116,7 +114,7 @@ export function torrentOf(row: unknown): RtTorrent {
 
 /**
  * Raw key and the status it maps to. `<where>:<what>` — where: `active` (started and not paused), `paused` (started,
- * `d.pause`), `stopped` (`d.stop`), `closed` (`d.close`); what: `left`, `stalled` (wants bytes, no peer, nothing
+ * `d.pause`), `stopped` (`d.stop`), `closed` (`d.close`); what: `left`, `stalled` (wants bytes, nothing
  * coming in), `done`, `error` (stopped by an error of its own). ruTorrent calls a started torrent paused when it is
  * inactive (js/rtorrent.js), and pauses with `d.stop` — paused and stopped are both "paused" here.
  */

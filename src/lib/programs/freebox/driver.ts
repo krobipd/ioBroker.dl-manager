@@ -3,6 +3,7 @@ import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError } from "../../core/errors";
 import type { Capability, Command, DriverDeps, ProgramConfig, ProgramDriver, ProgramSnapshot } from "../../core/model";
 import { asRecord } from "../../core/units";
+import { ProgramVersion } from "../../core/version";
 import { errText } from "../../err-text";
 import { FbxClient } from "./client";
 import { isRunning, limitsOf, tasksOf, toSnapshot, versionOf, type FbxTask } from "./map";
@@ -12,8 +13,8 @@ import { isRunning, limitsOf, tasksOf, toSnapshot, versionOf, type FbxTask } fro
  * `hibernate` is the user's own schedule setting, and what it does to the tasks no source shows — so the adapter makes
  * it from the pause per task (`PUT downloads/{id}` with `stopped`, `downloading` resumes), as for the other programs
  * without one. A link goes in as a form with `download_url` (the Freebox takes no JSON there, documentation download:
- * "add by URL"), and its answer names the new task's id: while the pause holds, that task is stopped and held at once.
- * Remove is `DELETE downloads/{id}`, which keeps the files; `…/erase` the adapter never sends. The limits are those of
+ * "add by URL"), and its answer names the new task's id: while the pause holds, the next poll stops and holds that task.
+ * Remove is `DELETE downloads/{id}`, which keeps the files; `…/erase` deletes them too. The limits are those of
  * the normal mode (`throttling.normal`); only the throttling section goes back, as read with the one rate changed —
  * the config the Freebox hands out lacks the news password, so the whole config written back could lose it.
  */
@@ -36,8 +37,7 @@ export class FbxDriver implements ProgramDriver {
   private readonly client: FbxClient;
   private readonly pause: EmulatedPause;
   private readonly debug: (msg: string) => void;
-  /** The Freebox's API version, read with the first poll and again after a failed one; null = read it. */
-  private version: string | null = null;
+  private readonly version = new ProgramVersion();
   /** Every id of the last list. */
   private listed = new Set<string>();
 
@@ -54,23 +54,32 @@ export class FbxDriver implements ProgramDriver {
   /** @returns one complete query */
   public async poll(): Promise<ProgramSnapshot> {
     try {
-      this.version ??= versionOf(await this.client.apiVersion());
-      const tasks = await this.list();
-      const limits = limitsOf(
-        recordIn(await this.client.call("GET", "downloads/config/"), "the Freebox's download config"),
+      return await this.version.poll(
+        async () => versionOf(await this.client.apiVersion()),
+        version => this.query(version),
       );
-      const paused = await this.pause.observe(
-        new Set(tasks.filter(isRunning).map(t => t.id)),
-        this.listed,
-        k => this.setStatus(k, "stopped"),
-        (k, err) => this.debug(`freebox: ${k} not stopped — ${errText(err)}`),
-      );
-      return this.pause.shown(toSnapshot(this.version, tasks, limits, paused, this.debug));
     } catch (err: unknown) {
-      this.version = null;
       this.client.reset();
       throw err;
     }
+  }
+
+  /**
+   * @param version the program's version
+   * @returns one complete query
+   */
+  private async query(version: string): Promise<ProgramSnapshot> {
+    const tasks = await this.list();
+    const limits = limitsOf(
+      recordIn(await this.client.call("GET", "downloads/config/"), "the Freebox's download config"),
+    );
+    const paused = await this.pause.observe(
+      new Set(tasks.filter(isRunning).map(t => t.id)),
+      this.listed,
+      k => this.setStatus(k, "stopped"),
+      (k, err) => this.debug(`freebox: ${k} not stopped — ${errText(err)}`),
+    );
+    return this.pause.shown(toSnapshot(version, tasks, limits, paused, this.debug));
   }
 
   /** @param cmd the command */

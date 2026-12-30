@@ -627,7 +627,7 @@ export class DlDeviceManagement extends DeviceManagement<AdapterInstance> {
       return next;
     });
     if (twin) {
-      await ctx.showMessage(tName("dmDuplicate", twin.cfg.name || twin.id, addressOf(twin.cfg)));
+      await this.duplicate(ctx, twin);
     }
     return { refresh: "devices" };
   }

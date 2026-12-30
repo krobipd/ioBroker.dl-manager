@@ -17,7 +17,7 @@ describe("readDevices", () => {
       }),
     );
     expect([...found.keys()]).toEqual(["transmission-nas", "jdownloader-cloud"]);
-    expect(found.get("transmission-nas")?.address).toBe("http://nas:9091");
+    expect(found.get("transmission-nas")?.type).toBe("transmission");
   });
 
   it("never takes the instance's own roots, a device below the root or one the adapter did not write", async () => {

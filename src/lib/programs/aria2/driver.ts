@@ -146,12 +146,18 @@ export class AriaDriver implements ProgramDriver {
         return;
       }
       case "pauseAll":
-        await this.pause.pause(this.running, keys => this.eachGid("aria2.pause", keys));
+        // aria2 takes one gid per call; one that ended meanwhile is refused and skipped
+        await this.pause.pauseEach(
+          this.running,
+          k => this.client.call("aria2.pause", [k]),
+          (k, err) => this.deps.log.debug(`aria2: ${k} not paused — ${errText(err)}`),
+        );
         return;
       case "resumeAll":
-        await this.pause.resume(async keys => {
-          await this.eachGid("aria2.unpause", keys);
-        });
+        await this.pause.resumeEach(
+          k => this.client.call("aria2.unpause", [k]),
+          (k, err) => this.deps.log.debug(`aria2: ${k} not resumed — ${errText(err)}`),
+        );
         return;
       case "setSpeedLimit":
         await this.client.call("aria2.changeGlobalOption", [{ "max-overall-download-limit": String(cmd.bps) }]);
@@ -162,31 +168,6 @@ export class AriaDriver implements ProgramDriver {
       default:
         throw new ProtocolError("aria2: command not supported");
     }
-  }
-
-  /**
-   * aria2 pauses one gid per call; one that ended meanwhile is refused and skipped — only all refused is a failure.
-   *
-   * @param method `aria2.pause` or `aria2.unpause`
-   * @param gids the downloads
-   * @returns the gids aria2 took
-   */
-  private async eachGid(method: string, gids: string[]): Promise<string[]> {
-    const done: string[] = [];
-    let failure: Error | undefined = undefined;
-    for (const gid of gids) {
-      try {
-        await this.client.call(method, [gid]);
-        done.push(gid);
-      } catch (err: unknown) {
-        failure ??= err instanceof Error ? err : new Error(errText(err));
-        this.deps.log.debug(`aria2: ${method} ${gid} refused: ${errText(err)}`);
-      }
-    }
-    if (failure !== undefined && !done.length) {
-      throw failure;
-    }
-    return done;
   }
 
   /** Aborts what is still waiting. */

@@ -1,6 +1,7 @@
 import { recordsIn } from "../../core/answer";
 import { ProtocolError, refuseUnlessNow } from "../../core/errors";
 import { ProgramVersion } from "../../core/version";
+import { waitFor } from "../../core/wait";
 import type {
   Capability,
   Command,
@@ -180,12 +181,7 @@ export class NzbDriver implements ProgramDriver {
   private async parked(key: string): Promise<boolean> {
     for (let attempt = 0; attempt < PARK_ATTEMPTS; attempt++) {
       if (attempt > 0) {
-        await new Promise<void>(resolve => {
-          // the adapter refuses a timer while it stops — then there is nothing left to wait for
-          if (this.deps.setTimeout(resolve, PARK_WAIT_MS) === undefined) {
-            resolve();
-          }
-        });
+        await waitFor(this.deps, PARK_WAIT_MS);
       }
       const { queue, history } = await this.readLists();
       const entry = queue.get(key) ?? history.get(key);

@@ -376,74 +376,38 @@ class DownloadManagerAdapter extends utils.Adapter {
    * when it differs: js-controller already wrote every manifest object once before `onReady`.
    */
   private async refreshManifestObjects(): Promise<void> {
-    let patch: ioBroker.PartialObject;
-    patch = { common: { name: tName("channelInfo") } };
-    if (!coveredBy(patch, this.known.get("info"))) {
-      await this.extendObject("info", patch);
-    }
-    patch = { common: { name: tName("connection"), desc: tDesc("descConnection") } };
-    if (!coveredBy(patch, this.known.get("info.connection"))) {
-      await this.extendObject("info.connection", patch);
-    }
-    patch = { common: { name: tName("programsTotal"), desc: tDesc("descProgramsTotal") } };
-    if (!coveredBy(patch, this.known.get("info.programsTotal"))) {
-      await this.extendObject("info.programsTotal", patch);
-    }
-    patch = { common: { name: tName("programsOnline"), desc: tDesc("descProgramsOnline") } };
-    if (!coveredBy(patch, this.known.get("info.programsOnline"))) {
-      await this.extendObject("info.programsOnline", patch);
-    }
-    patch = { common: { name: tName("programsAllOnline"), desc: tDesc("descProgramsAllOnline") } };
-    if (!coveredBy(patch, this.known.get("info.programsAllOnline"))) {
-      await this.extendObject("info.programsAllOnline", patch);
-    }
-    patch = { common: { name: tName("channelSummary") } };
-    if (!coveredBy(patch, this.known.get("summary"))) {
-      await this.extendObject("summary", patch);
-    }
-    patch = { common: { name: tName("summaryDownloading"), desc: tDesc("descSummaryDownloading") } };
-    if (!coveredBy(patch, this.known.get("summary.downloading"))) {
-      await this.extendObject("summary.downloading", patch);
-    }
-    patch = { common: { name: tName("summaryActive"), desc: tDesc("descSummaryActive") } };
-    if (!coveredBy(patch, this.known.get("summary.active"))) {
-      await this.extendObject("summary.active", patch);
-    }
-    patch = { common: { name: tName("summaryQueued"), desc: tDesc("descSummaryQueued") } };
-    if (!coveredBy(patch, this.known.get("summary.queued"))) {
-      await this.extendObject("summary.queued", patch);
-    }
-    patch = { common: { name: tName("summaryDownloadSpeed"), desc: tDesc("descSummaryDownloadSpeed") } };
-    if (!coveredBy(patch, this.known.get("summary.downloadSpeed"))) {
-      await this.extendObject("summary.downloadSpeed", patch);
-    }
-    patch = { common: { name: tName("summaryUploadSpeed"), desc: tDesc("descSummaryUploadSpeed") } };
-    if (!coveredBy(patch, this.known.get("summary.uploadSpeed"))) {
-      await this.extendObject("summary.uploadSpeed", patch);
-    }
-    patch = { common: { name: tName("summaryPauseAll"), desc: tDesc("descSummaryPauseAll") } };
-    if (!coveredBy(patch, this.known.get("summary.pauseAll"))) {
-      await this.extendObject("summary.pauseAll", patch);
-    }
-    patch = { common: { name: tName("channelLast") } };
-    if (!coveredBy(patch, this.known.get("summary.last"))) {
-      await this.extendObject("summary.last", patch);
-    }
-    patch = { common: { name: tName("lastFinished"), desc: tDesc("descLastFinished") } };
-    if (!coveredBy(patch, this.known.get("summary.last.finished"))) {
-      await this.extendObject("summary.last.finished", patch);
-    }
-    patch = { common: { name: tName("lastFinishedTime"), desc: tDesc("descLastFinishedTime") } };
-    if (!coveredBy(patch, this.known.get("summary.last.finishedTime"))) {
-      await this.extendObject("summary.last.finishedTime", patch);
-    }
-    patch = { common: { name: tName("lastFailed"), desc: tDesc("descLastFailed") } };
-    if (!coveredBy(patch, this.known.get("summary.last.failed"))) {
-      await this.extendObject("summary.last.failed", patch);
-    }
-    patch = { common: { name: tName("lastFailedTime"), desc: tDesc("descLastFailedTime") } };
-    if (!coveredBy(patch, this.known.get("summary.last.failedTime"))) {
-      await this.extendObject("summary.last.failedTime", patch);
+    const objects: [string, ioBroker.PartialObject][] = [
+      ["info", { common: { name: tName("channelInfo") } }],
+      ["info.connection", { common: { name: tName("connection"), desc: tDesc("descConnection") } }],
+      ["info.programsTotal", { common: { name: tName("programsTotal"), desc: tDesc("descProgramsTotal") } }],
+      ["info.programsOnline", { common: { name: tName("programsOnline"), desc: tDesc("descProgramsOnline") } }],
+      [
+        "info.programsAllOnline",
+        { common: { name: tName("programsAllOnline"), desc: tDesc("descProgramsAllOnline") } },
+      ],
+      ["summary", { common: { name: tName("channelSummary") } }],
+      ["summary.downloading", { common: { name: tName("summaryDownloading"), desc: tDesc("descSummaryDownloading") } }],
+      ["summary.active", { common: { name: tName("summaryActive"), desc: tDesc("descSummaryActive") } }],
+      ["summary.queued", { common: { name: tName("summaryQueued"), desc: tDesc("descSummaryQueued") } }],
+      [
+        "summary.downloadSpeed",
+        { common: { name: tName("summaryDownloadSpeed"), desc: tDesc("descSummaryDownloadSpeed") } },
+      ],
+      ["summary.uploadSpeed", { common: { name: tName("summaryUploadSpeed"), desc: tDesc("descSummaryUploadSpeed") } }],
+      ["summary.pauseAll", { common: { name: tName("summaryPauseAll"), desc: tDesc("descSummaryPauseAll") } }],
+      ["summary.last", { common: { name: tName("channelLast") } }],
+      ["summary.last.finished", { common: { name: tName("lastFinished"), desc: tDesc("descLastFinished") } }],
+      [
+        "summary.last.finishedTime",
+        { common: { name: tName("lastFinishedTime"), desc: tDesc("descLastFinishedTime") } },
+      ],
+      ["summary.last.failed", { common: { name: tName("lastFailed"), desc: tDesc("descLastFailed") } }],
+      ["summary.last.failedTime", { common: { name: tName("lastFailedTime"), desc: tDesc("descLastFailedTime") } }],
+    ];
+    for (const [id, patch] of objects) {
+      if (!coveredBy(patch, this.known.get(id))) {
+        await this.extendObject(id, patch);
+      }
     }
   }
 

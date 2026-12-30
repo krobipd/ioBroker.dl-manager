@@ -4,6 +4,7 @@ import { EmulatedPause, memoryPauseStore } from "../../core/emulated-pause";
 import { ProtocolError } from "../../core/errors";
 import type { Capability, Command, DriverDeps, ProgramConfig, ProgramDriver, ProgramSnapshot } from "../../core/model";
 import { toKiB } from "../../core/units";
+import { ProgramVersion } from "../../core/version";
 import { NvClient } from "./client";
 import { entryOf, isRunning, limitOf, toSnapshot, versionOf, type NvEntry } from "./map";
 
@@ -32,8 +33,7 @@ export class NvDriver implements ProgramDriver {
   private readonly client: NvClient;
   private readonly pause: EmulatedPause;
   private readonly debug: (msg: string) => void;
-  /** NZBVortex's version, read with the first poll and again after a failed one; null = read it. */
-  private version: string | null = null;
+  private readonly version = new ProgramVersion();
   /** The entries of the last queue, by id. */
   private entries = new Map<string, NvEntry>();
 
@@ -50,21 +50,30 @@ export class NvDriver implements ProgramDriver {
   /** @returns one complete query */
   public async poll(): Promise<ProgramSnapshot> {
     try {
-      this.version ??= versionOf(await this.client.get("app/appversion"));
-      const entries = await this.list();
-      const limit = limitOf(await this.client.get("speedlimit"));
-      const paused = await this.pause.observe(
-        new Set(entries.filter(isRunning).map(e => e.id)),
-        new Set(this.entries.keys()),
-        k => this.client.get(`nzb/${k}/pause`),
-        (k, err) => this.debug(`nzbvortex: ${k} not paused — ${errText(err)}`),
+      return await this.version.poll(
+        async () => versionOf(await this.client.get("app/appversion")),
+        version => this.query(version),
       );
-      return this.pause.shown(toSnapshot(this.version, entries, limit, paused, this.debug));
     } catch (err: unknown) {
-      this.version = null;
       this.client.reset();
       throw err;
     }
+  }
+
+  /**
+   * @param version the program's version
+   * @returns one complete query
+   */
+  private async query(version: string): Promise<ProgramSnapshot> {
+    const entries = await this.list();
+    const limit = limitOf(await this.client.get("speedlimit"));
+    const paused = await this.pause.observe(
+      new Set(entries.filter(isRunning).map(e => e.id)),
+      new Set(this.entries.keys()),
+      k => this.client.get(`nzb/${k}/pause`),
+      (k, err) => this.debug(`nzbvortex: ${k} not paused — ${errText(err)}`),
+    );
+    return this.pause.shown(toSnapshot(version, entries, limit, paused, this.debug));
   }
 
   /** @param cmd the command */

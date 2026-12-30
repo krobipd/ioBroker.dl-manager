@@ -166,6 +166,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: the password in a link you add no longer appears in the log when its user name is an email address
 - Fixed: with rqbit, rTorrent and Tribler, pausing all no longer stops halfway when a download ended meanwhile
 - Fixed: when the connection breaks off during pause all or resume all, the downloads already paused are resumed later
+- Fixed: when qBittorrent is updated to 5.3 while the adapter holds it paused, it stays paused and resuming it starts its downloads again
 - Fixed: a link added during a pause no longer keeps loading when the program was briefly unreachable
 - Fixed: an rqbit 9 torrent paused during its check no longer ends the pause and shows as paused
 - Fixed: with rqbit 8, adding a link whose files are already there during a pause no longer fails; it is paused after its check

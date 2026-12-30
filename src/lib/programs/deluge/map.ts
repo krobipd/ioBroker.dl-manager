@@ -19,7 +19,6 @@ export interface DlTorrent {
   download_payload_rate?: unknown;
   /** Upload rate, B/s. */
   upload_payload_rate?: unknown;
-
   /** Seconds, 0 = no estimate, −1 = over a year. */
   eta?: unknown;
   /** Ratio, −1 = infinite. */
@@ -43,7 +42,6 @@ export const DL_KEYS = [
   "total_done",
   "download_payload_rate",
   "upload_payload_rate",
-
   "eta",
   "ratio",
   "time_added",

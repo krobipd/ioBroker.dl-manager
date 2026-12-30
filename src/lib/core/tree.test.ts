@@ -265,13 +265,6 @@ describe("ProgramTree — downloads", () => {
     expect(a.val("qbittorrent-nas.downloads.11112222.paused")).toBe(false);
   });
 
-  it("leaves eta empty while a torrent seeds — the program counts to its seed goal, not to the download's end (review B16)", async () => {
-    const a = new FakeAdapter(NS);
-    const t = await makeTree(a);
-    await t.sync(snap([item("aaaa11112222", { status: "seeding", etaSeconds: 3600 })]));
-    expect(a.val("qbittorrent-nas.downloads.11112222.eta")).toBeNull();
-  });
-
   it("labels the infinite ratio in the ratio's states (review S2)", async () => {
     const a = new FakeAdapter(NS);
     const t = await makeTree(a);

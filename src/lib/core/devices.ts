@@ -7,10 +7,6 @@ import { computeSummary, REACHABILITY_IDS } from "./summary";
 export interface DeviceNative {
   /** Program type — every device the adapter wrote carries it. */
   type?: unknown;
-  /** The program's address when the device was last written (`addressOf`). */
-  address?: unknown;
-  /** The id scheme the device id follows (`device-id.ts`). */
-  idScheme?: unknown;
 }
 
 /** The adapter methods the device handling needs. */

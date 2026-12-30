@@ -181,6 +181,19 @@ describe("every program does the same", () => {
       expect(await look(driver)).toEqual({ program: false, 1: "downloading", 2: "paused" });
     });
 
+    it(`${c.name}: a connection that breaks off while the pause ends loses no download, the next resume starts the rest`, async () => {
+      world.set("loading", "loading", "loading");
+      const driver = driverOf(c);
+      await driver.poll();
+      await driver.command({ kind: "pauseAll" });
+      await driver.poll();
+      world.startsLeft = 1;
+      await driver.command({ kind: "resumeAll" }).catch(quiet);
+      world.startsLeft = Infinity;
+      await driver.command({ kind: "resumeAll" });
+      expect(await look(driver)).toEqual({ program: false, 1: "downloading", 2: next, 3: next });
+    });
+
     it(`${c.name}: a download another software adds while the program is paused waits for the end of the pause`, async () => {
       world.set("loading");
       const driver = driverOf(c);

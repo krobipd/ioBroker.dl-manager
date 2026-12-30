@@ -23,8 +23,6 @@ export interface TblDownload {
   speed_up?: unknown;
   /** Seconds left: the bytes left over the rate, a huge number while the rate is 0. */
   eta?: unknown;
-  /** Peers known (connected, or the tracker's scrape when larger). */
-  num_peers?: unknown;
   /** Uploaded over completed bytes, -1 = infinite (uploaded with nothing completed), 0 without a handle. */
   all_time_ratio?: unknown;
   /** `repr()` of the error — a Python string in quotes (recording 8.4.2 `error`), "" while all is well. */
@@ -37,7 +35,7 @@ export interface TblDownload {
 
 /**
  * Raw key `<status>`, `:done` for a stopped or queued download that has every byte, `:idle` for a download without
- * rate and peer. The names are 8.4's `DownloadStatus` plus 8.0.7's CIRCUITS (download_state.py, downloads_endpoint.py
+ * a rate. The names are 8.4's `DownloadStatus` plus 8.0.7's CIRCUITS (download_state.py, downloads_endpoint.py
  * `_get_extended_status`): LOADING, CIRCUITS and EXIT_NODES are a download whose anonymous circuits or DHT are not
  * ready yet. The table follows qBittorrent's: metadata and every check are checking, a queued finished one seeds.
  */
