@@ -41,7 +41,7 @@ For details and how to disable it, see the [Sentry plugin documentation](https:/
 
 - **Node.js >= 22**
 - **ioBroker js-controller >= 8.0.2**
-- **ioBroker Admin >= 8.3.27**
+- **ioBroker Admin >= 8.3.31**
 - At least one of the supported download programs, reachable from the ioBroker host
 
 | Program          | Tested with                                                                        | Access                                                                 |
@@ -154,14 +154,14 @@ The test button on a program's card asks the program once and shows its answer.
 - New: the switch "Also delete the files when removing" on the settings page and on the card of each program that can delete files, off by default
 - Changed: a download has no remove datapoint while its program cannot remove it as the switch says
 - Improved: removing a download that SABnzbd, NZBGet or Download Station still processes waits until the program is done with it
-- Changed: requires js-controller 8.0.2 and admin 8.3.27
+- Changed: requires js-controller 8.0.2 and admin 8.3.31
 - Changed: torrents show the same status in every program: waiting without speed, checking without metadata; a paused program shows its unfinished downloads as paused
 - Changed: while a program is paused, a download added, resumed or started in it waits until the pause ends, in every program
 - Changed: the error of a download is filled only when it failed, with Unknown when the program names no reason; tracker messages of a running torrent no longer show
 - Changed: time left shows only while a download loads, the finish time only once it is finished, and the ratio stays empty while nothing is loaded, in every program
-- Changed: Flood is no longer supported because it loads nothing itself; its datapoints are removed — add the program behind it (rTorrent, qBittorrent, Transmission or Deluge) instead
+- Changed: Flood is no longer supported and its datapoints are removed; add the torrent program it controls instead
 - Changed: the deletion options also cover a datapoint another adapter such as telegram uses, and the log names each datapoint they keep
-- Fixed: a program whose move to its new object ID is interrupted or refused keeps its datapoints and recordings; the next start completes the move
+- Fixed: stopping the adapter while the object ID of a program changes no longer loses the datapoints and recordings of that program
 - Fixed: a password or API key typed into a program's dialog no longer appears in the log
 - Fixed: the password in a link you add no longer appears in the log when its user name is an email address
 - Fixed: with rqbit, rTorrent and Tribler, pausing all no longer stops halfway when a download ended meanwhile
@@ -179,7 +179,7 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: a download removed before it finished no longer stays among the stopped downloads of aria2 or in the history of NZBGet
 - Fixed: NZBGet sizes no longer count repair files it holds back, and rTorrent labels set in ruTorrent show with their spaces and special characters
 - Fixed: after a start or once a program is switched on, the last finished download in the summary is the newest of all programs, not the one of the program that answered last
-- Fixed: the dialog of a program reached through My.JDownloader no longer shows "Advanced settings", which did nothing there
+- Fixed: the dialog of a program reached through My.JDownloader no longer shows "Advanced settings"
 - Fixed: an adapter stopped while it is still starting no longer stays shown as connected
 
 ### 0.5.0 (2026-11-19) — stable
