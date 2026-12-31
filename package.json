@@ -1,6 +1,6 @@
 {
   "name": "iobroker.dl-manager",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "ioBroker adapter for download managers: JDownloader, qBittorrent, Transmission, Deluge, rTorrent, rqbit, Tribler, Vuze, µTorrent, Hadouken, SABnzbd, NZBGet, NZBVortex, aria2, pyLoad, Synology Download Station and Freebox",
   "author": {
     "name": "krobi",

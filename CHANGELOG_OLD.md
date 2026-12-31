@@ -1,5 +1,14 @@
 # Older changes
 
+## 0.3.0 (2026-09-29)
+
+- Fixed: saving a program card no longer hangs, and the settings page can no longer undo a change made on a card
+- Changed: a change on a card applies at once without restarting the adapter; passwords are no longer kept in plain text
+- Changed: device IDs follow the program and machine (My.JDownloader: its id) and never change; the name is a label
+- Changed: the last finished and failed download moved into a `last` channel below each program and the summary
+- Changed: the card shows the object ID in its details and has no pause switch; the `paused` datapoint stays
+- Fixed: a JDownloader renamed in its own settings keeps its My.JDownloader connection
+
 ## 0.2.0 (2026-09-29)
 
 - New: programs are set up as cards — a dialog with only the program's fields, and test, pause and on/off on every card

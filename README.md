@@ -149,7 +149,7 @@ The test button on a program's card asks the program once and shows its answer.
     ### **WORK IN PROGRESS**
 -->
 
-### **WORK IN PROGRESS**
+### 0.6.0 (2026-12-31)
 
 - New: the switch "Also delete the files when removing" on the settings page and on the card of each program that can delete files, off by default
 - Changed: a download has no remove datapoint while its program cannot remove it as the switch says
@@ -250,15 +250,6 @@ The test button on a program's card asks the program once and shows its answer.
 - Fixed: the warning for a rejected login names what to check on the card and says so when the card holds no login at all, as with Transmission's login switch
 - Changed: the query interval now starts at 10 seconds; a smaller value stored before keeps working and simply runs at 10 seconds from now on
 - Fixed: when several programs answered at the same moment, the totals could briefly show an older speed or count
-
-### 0.3.0 (2026-09-29)
-
-- Fixed: saving a program card no longer hangs, and the settings page can no longer undo a change made on a card
-- Changed: a change on a card applies at once without restarting the adapter; passwords are no longer kept in plain text
-- Changed: device IDs follow the program and machine (My.JDownloader: its id) and never change; the name is a label
-- Changed: the last finished and failed download moved into a `last` channel below each program and the summary
-- Changed: the card shows the object ID in its details and has no pause switch; the `paused` datapoint stays
-- Fixed: a JDownloader renamed in its own settings keeps its My.JDownloader connection
 
 [Older changelogs can be found there](CHANGELOG_OLD.md)
 
